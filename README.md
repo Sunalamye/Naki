@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Sunalamye/Naki/releases/latest"><img src="https://img.shields.io/badge/version-2.20.0-green" alt="最新發行版"></a>
+  <a href="https://github.com/Sunalamye/Naki/releases/latest"><img src="https://img.shields.io/badge/version-2.21.0-green" alt="最新發行版"></a>
   <a href="#快速開始"><img src="https://img.shields.io/badge/macOS-26%2B-255D91" alt="macOS 26 以上"></a>
   <a href="#快速開始"><img src="https://img.shields.io/badge/iOS-17%2B-255D91" alt="iOS 或 iPadOS 17 以上"></a>
 </p>
