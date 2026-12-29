@@ -72,23 +72,22 @@ final class AuthGameErrorResponseTests: XCTestCase {
         XCTAssertNil(state.blocking)
     }
 
-    func testErrorTogetherWithSeatListStillStartsGame() {
+    func testNonzeroErrorOverridesSeatList() {
         let seats = [2, 3, accountId, 4].flatMap { LiqiEncoder.encodeVarint(UInt64($0)) }
         let (parsed, events, state) = feed([.message(field: 1, fields: [.varint(field: 1, value: 1203)]),
                                             .bytes(field: 3, value: seats)])
 
         XCTAssertEqual(parsed["error"] as? Int, 1203)
-        XCTAssertEqual((events ?? []).filter { $0["type"] as? String == "start_game" }.count, 1)
+        XCTAssertNil(events)
         XCTAssertNil(state.blocking)
     }
 
-    /// 空的 `error {}`（bytes `0a 00`）沒有 seatList：視為被拒絕，不是漂移
-    func testEmptyErrorWithoutSeatListIsRejection() {
+    /// 空的 error 是 OK，仍須有可用的座位資料。
+    func testEmptyErrorWithoutSeatListBlocksOnMissingSeat() {
         let (parsed, events, state) = feed([.bytes(field: 1, value: [])])
 
         XCTAssertEqual(parsed["error"] as? Int, 0)
         XCTAssertFalse((events ?? []).contains { $0["type"] as? String == "start_game" })
-        XCTAssertNil(state.blocking)
-        XCTAssertFalse(state.recent.contains { $0.site == "ResAuthGame.seat_list" })
+        XCTAssertEqual(state.blocking?.site, "ResAuthGame.seat_list")
     }
 }

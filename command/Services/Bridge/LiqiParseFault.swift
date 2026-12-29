@@ -134,7 +134,7 @@ final class LiqiParseFaultState {
     /// 由 site 推出前提 domain。
     private static func domain(for site: String) -> String {
         if site.hasPrefix("ResAuthGame") { return "authGame" }
-        if site.hasPrefix("ActionNewRound") || site.hasPrefix("GameSnapshot") { return "round" }
+        if site.hasPrefix("ActionNewRound") || site.hasPrefix("GameSnapshot") || site.hasPrefix("ActionChiPengGang") { return "round" }
         return site
     }
 

@@ -177,3 +177,104 @@ final class LiqiParserLearningTests: XCTestCase {
         XCTAssertEqual(ObservedMatchSids.shared.observations[0].is3P, true)
     }
 }
+
+extension LiqiParserLearningTests {
+    private func queue(_ sid: String, parser: LiqiParser, id: UInt16, socket: Int = 1) {
+        let spec = LiqiRequestBuilder.startUnifiedMatch(matchSid: sid, clientVersionString: "fixture")
+        _ = parser.parse(Data(spec.encoded(msgId: id)), socketId: socket)
+    }
+
+    private func reply(_ id: UInt16, parser: LiqiParser, accepted: Bool = true, socket: Int = 1) {
+        let error = LiqiEncoder.encodeLengthDelimited(field: 1, bytes: LiqiEncoder.encodeVarintField(field: 1, value: 1303))
+        _ = parser.parse(Data(LiqiEncoder.encodeEnvelope(type: .response, msgId: id,
+                                                          method: "", payload: accepted ? [] : error)), socketId: socket)
+    }
+
+    func testInterruptedQueueCannotSupplyKindForAnotherGame() {
+        isolateSharedObservedMatchSids(self)
+        let table = ObservedMatchSids.shared
+        for action in ["reset", "join", "create", "client", "pendingSelf", "self"] {
+            table.reset()
+            let parser = LiqiParser()
+            queue("original", parser: parser, id: 40)
+            reply(40, parser: parser)
+            table.gameDidStart(is3P: true)
+            queue("original", parser: parser, id: 41)
+            reply(41, parser: parser)
+            switch action {
+            case "reset": parser.reset()
+            case "join", "create":
+                let room = action == "join" ? LiqiRequestBuilder.joinRoomMethod : LiqiRequestBuilder.createRoomMethod
+                _ = parser.parse(Data(LiqiEncoder.encodeRequest(method: room, fields: [], msgId: 42)))
+            case "client": queue("new", parser: parser, id: 43)
+            default:
+                let id = LiqiMsgIdAllocator.shared.next()
+                defer { LiqiMsgIdAllocator.shared.revoke(id) }
+                queue("1:8", parser: parser, id: id)
+                if action == "self" { reply(id, parser: parser) }
+            }
+            table.gameDidStart(is3P: false)
+            let reloaded = ObservedMatchSids.makeForTesting(defaults: table.defaultsForTesting)
+            XCTAssertEqual(reloaded.latest(sanma: true)?.sid, "original", action)
+            XCTAssertEqual(reloaded.latest(sanma: false)?.sid, action == "client" ? "new" : nil, action)
+        }
+    }
+
+    func testSelfQueueNeedsAcceptanceMatchingGroupAndActualGroupSize() throws {
+        isolateSharedObservedMatchSids(self)
+        let table = ObservedMatchSids.shared
+        for scenario in ["success", "rejected", "cancelled", "noReply", "wrongKind", "wrongGroup", "unknownMode"] {
+            table.reset()
+            let parser = LiqiParser()
+            queue("1:5", parser: parser, id: 1)
+            reply(1, parser: parser)
+            table.gameDidStart(is3P: false)
+            func target(_ level: Int?) -> RematchTarget? {
+                RematchTargetResolver.resolve(level: level, sanma: false, east: true, preference: .highest,
+                                              observations: table.observations)
+            }
+            let candidate = try XCTUnwrap(target(10301))
+            XCTAssertEqual(candidate.sid, "1:8")
+            XCTAssertFalse(candidate.verified)
+            let sid = scenario == "wrongGroup" ? "2:8" : (scenario == "unknownMode" ? "1:999" : candidate.sid)
+            let id = LiqiMsgIdAllocator.shared.next()
+            defer { LiqiMsgIdAllocator.shared.revoke(id) }
+            queue(sid, parser: parser, id: id)
+            if scenario == "cancelled" { table.cancelAwaitingGameKind() }
+            if scenario != "noReply" { reply(id, parser: parser, accepted: scenario != "rejected") }
+            XCTAssertEqual(table.knownSids, ["1:5"])
+            table.gameDidStart(is3P: scenario == "wrongKind")
+            let success = scenario == "success"
+            XCTAssertEqual(table.knownSids, success ? ["1:5", "1:8"] : ["1:5"], scenario)
+            XCTAssertEqual(target(10301)?.verified, success, scenario)
+            XCTAssertEqual(target(nil)?.sid, success ? "1:8" : "1:5", scenario)
+            XCTAssertEqual(ObservedMatchSids.makeForTesting(defaults: table.defaultsForTesting).latest(sanma: false)?.sid,
+                           success ? "1:8" : "1:5", scenario)
+        }
+    }
+
+    func testOldQueueRejectionDoesNotCancelNewQueueAndLegacyConflictCannotBeSelected() throws {
+        isolateSharedObservedMatchSids(self)
+        let table = ObservedMatchSids.shared
+        let parser = LiqiParser()
+        queue("1:21", parser: parser, id: 7, socket: 1)
+        queue("1:8", parser: parser, id: 7, socket: 2)
+        reply(7, parser: parser, accepted: false, socket: 1)
+        reply(7, parser: parser, socket: 2)
+        table.gameDidStart(is3P: false)
+        XCTAssertEqual(table.latest(sanma: false)?.sid, "1:8")
+        let old = ObservedMatchSids.Observation(sid: "1:21", clientVersionString: "v",
+                                                seenAt: Date(), count: 1, is3P: false)
+        let defaults = table.defaultsForTesting
+        defaults.set(try JSONEncoder().encode([old]), forKey: ObservedMatchSids.storageKey)
+        let loaded = ObservedMatchSids.makeForTesting(defaults: defaults)
+        XCTAssertNil(loaded.latest(sanma: false))
+        XCTAssertNil(loaded.latest(sanma: true))
+        XCTAssertEqual(loaded.knownSids, ["1:21"])
+        XCTAssertNil(RematchTargetResolver.resolve(level: nil, sanma: false, east: true,
+                                                  preference: .highest, observations: [old]))
+        loaded.record(sid: "1:21", clientVersionString: "v")
+        loaded.gameDidStart(is3P: true)
+        XCTAssertEqual(loaded.latest(sanma: true)?.sid, "1:21")
+    }
+}

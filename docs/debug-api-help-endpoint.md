@@ -92,7 +92,7 @@ curl -X POST http://127.0.0.1:8765/game/action \
 
 支援名稱：`discard`、`riichi`、`chi`、`pon`、`kan`、`tsumo`、`ron`、`hora`、`kyushu`、`babei`、`pass`。可用參數包括 `tile`、`moqie`、`index`、`kanType`、`timeuse`。
 
-HTTP route 會送出 request，但「寫進 WebSocket」不等於 server 接受。需要 RESPONSE／state verification 時優先使用 MCP `game_action_verify`。
+上述對局操作和 `/bot/chi`、`/bot/pon` 需要 `/game/ops` 有符合的待處理操作。同一批受理後不能重送。送出封包後要核對伺服器是否接受，可使用 MCP 的 [`game_action_verify`](mcp-server-guide.md#資料語意與限制)。
 
 ## Log
 

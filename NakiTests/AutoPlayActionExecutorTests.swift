@@ -50,6 +50,74 @@ final class AutoPlayActionExecutorTests: XCTestCase {
                        actionType: .chi, chiVariant: variant)
     }
 
+    @MainActor
+    func testExactCloudMeldMapsToWireIndexIncludingRedAndKanChoices() async throws {
+        typealias Case = (LiqiOperationType, [String], [String: Any], String, String?)
+        let cases: [Case] = [
+            (.chi, ["4m|5m", "0m|4m"], ["type": "chi", "pai": "3m", "consumed": ["4m", "5mr"]], "08021001", "3m"),
+            (.pon, ["0p|5p", "5p|5p"], ["type": "pon", "pai": "5p", "consumed": ["5p", "5p"]], "08031001", "5p"),
+            (.pon, ["5p|5p", "0p|5p"], ["type": "pon", "pai": "5p", "consumed": ["5p", "5pr"]], "08031001", "5p"),
+            (.ankan, ["1m|1m|1m|1m", "5s|5s|0s|5s"],
+             ["type": "ankan", "consumed": ["5sr", "5s", "5s", "5s"]], "08041001", nil),
+            (.minkan, ["5s|5s|5s", "0s|5s|5s"],
+             ["type": "daiminkan", "pai": "5s", "consumed": ["5s", "5sr", "5s"]], "08051001", "5s"),
+            (.kakan, ["1m", "0p"], ["type": "kakan", "pai": "5pr", "consumed": ["5p", "5p", "5p"]], "08061001", nil),
+            (.kakan, ["1z|1z|1z|1z", "2z|2z|2z|2z"],
+             ["type": "kakan", "pai": "S", "consumed": ["S", "S", "S"]], "08061001", nil)
+        ]
+        for (type, choices, reaction, suffix, tile) in cases {
+            let store = LiqiOperationStore()
+            let op = store.record(seat: 0, operations: [.init(type: type, combination: choices)], contextTile: tile)
+            let row = try XCTUnwrap(CloudDecisionMapper.recommendations(reaction: reaction, candidates: [],
+                                                                        reachDiscard: nil)?.first)
+            XCTAssertEqual(row.consumed, reaction["consumed"] as? [String])
+            var sent: [String] = []
+            let sender = recordingSender { sent.append($0) }
+            let result = await AutoPlayActionExecutor.execute(
+                action: row.actionType, tile: row.displayTile, snapshot: op, recommendations: [row],
+                sender: sender, store: store, awaitResponseMs: 0, echoTimeoutMs: 0)
+            XCTAssertEqual(result?.success, true, "\(type)")
+            XCTAssertEqual(sent.count, 1)
+            XCTAssertTrue(hex(sent.first).hasSuffix(suffix), "\(type) \(hex(sent.first))")
+            XCTAssertEqual(sender.lastResult?.method, type.channel.method)
+            XCTAssertNil(store.pending)
+        }
+    }
+
+    @MainActor
+    func testMeldMismatchAndAmbiguityNeverConsumeTheOffer() async throws {
+        let store = LiqiOperationStore()
+        var sent = 0
+        let sender = recordingSender { _ in sent += 1 }
+        let exact = Recommendation(tile: "pon", probability: 1, actionType: .pon, consumed: ["5p", "5pr"])
+        let chi = chiRecommendation(0)
+        let pon = Recommendation(actionType: .pon, probability: 1)
+        let kan = Recommendation(tile: "kan", probability: 1, actionType: .kan, kanKind: .ankan)
+        let cases: [(Recommendation, LiqiOperationType, [String])] = [
+            (exact, .pon, ["5p|5p"]),
+            (Recommendation(tile: "pon", probability: 1, actionType: .pon,
+                            consumed: ["5p", "5s"]), .pon, []),
+            (Recommendation(tile: "kan", probability: 1, actionType: .kan,
+                            consumed: ["5p", "5p", "5p"]), .ankan, ["5p"]),
+            (pon, .pon, ["5p|0p", "5p|5p"]),
+            (chi, .chi, ["4m|5m", "4m|0m"]),
+            (chi, .chi, ["4p|5m"]),
+            (kan, .ankan, ["1m|1m|1m|1m", "2s|2s|2s|2s"])
+        ]
+        for (row, type, choices) in cases {
+            let op = store.record(seat: 0, operations: [.init(type: type, combination: choices)],
+                                  contextTile: type == .chi ? "3m" : nil)
+            let result = await AutoPlayActionExecutor.execute(
+                action: row.actionType, tile: row.displayTile, snapshot: op, recommendations: [row],
+                sender: sender, store: store, awaitResponseMs: 0, echoTimeoutMs: 0)
+            XCTAssertNil(result)
+            XCTAssertEqual(store.pending, op)
+        }
+        XCTAssertEqual(sent, 0)
+        let equivalent = store.record(seat: 0, operations: [.init(type: .pon, combination: ["5p|0p", "0p|5p"])])
+        XCTAssertEqual(equivalent.meldChoice(for: exact)?.index, 0)
+    }
+
     // MARK: - 每一個 case 送出的是哪一種 request
 
     /// 打牌：MJAI `5m` → 雀魂 `5m`；tsumoTile 相同時 moqie=true（field 5 = `28 01`）
@@ -218,27 +286,20 @@ final class AutoPlayActionExecutorTests: XCTestCase {
                       "吃的那一列 chiVariant=1 必須對到 index=1，實際 bytes=\(hex(captured.first))")
     }
 
-    /// 對照不到組合時退回索引 0，而且**必須留下警告**——Legacy 那份漏的就是這行
+    /// 已知變體與唯一組合相反時不能改吃另一組。
     @MainActor
-    func testChiWithoutMatchingCombinationFallsBackToZeroAndWarns() async {
+    func testChiWithAnExplicitlyDifferentVariantDoesNotSendOrConsume() async {
         let store = LiqiOperationStore()
         var captured: [String] = []
-        var logs: [String] = []
         let sender = recordingSender { captured.append($0) }
-        let snapshot = store.record(
-            seat: 0,
-            operations: [LiqiOperation(type: .chi, combination: ["1m|2m"])],
-            contextTile: "3m",
-            source: "test")
-
-        await AutoPlayActionExecutor.execute(
+        let snapshot = store.record(seat: 0, operations: [.init(type: .chi, combination: ["1m|2m"])],
+                                    contextTile: "3m", source: "test")
+        let result = await AutoPlayActionExecutor.execute(
             action: .chi, tile: "chi_1", snapshot: snapshot, recommendations: [chiRecommendation(1)],
-            sender: sender, store: store, awaitResponseMs: 0, echoTimeoutMs: 0, log: { logs.append($0) })
-
-        XCTAssertTrue(hex(captured.first).hasSuffix("0802"),
-                      "退回索引 0（proto3 省略），實際 bytes=\(hex(captured.first))")
-        XCTAssertTrue(logs.contains { $0.contains("無法對照組合") },
-                      "退回保守索引是猜的，不可以靜默")
+            sender: sender, store: store, awaitResponseMs: 0, echoTimeoutMs: 0)
+        XCTAssertNil(result)
+        XCTAssertTrue(captured.isEmpty)
+        XCTAssertEqual(store.pending?.sequence, snapshot.sequence)
     }
 
     /// 多組 combination 且對照不到：猜 0 會吃錯牌 → 不送、不消化 oplist、留下 event
@@ -384,9 +445,9 @@ final class AutoPlayActionExecutorTests: XCTestCase {
         XCTAssertTrue(events.contains { $0.contains("保留 oplist") }, "不能靜默吃掉這批機會")
     }
 
-    /// 推薦沒有槓種（本地 Mortal）→ 維持 oplist 優先序（暗槓先）
+    /// 同時可暗槓和加槓時，粗標籤不足以授權任一種。
     @MainActor
-    func testKanWithoutKindFallsBackToOplistPriority() async {
+    func testKanWithoutKindDoesNotGuessBetweenKinds() async {
         let store = LiqiOperationStore()
         var captured: [String] = []
         let sender = recordingSender { captured.append($0) }
@@ -399,8 +460,8 @@ final class AutoPlayActionExecutorTests: XCTestCase {
             recommendations: [Recommendation(tile: "kan", probability: 0.9, actionType: .kan)],
             sender: sender, store: store, awaitResponseMs: 0, echoTimeoutMs: 0)
 
-        XCTAssertTrue(hex(captured.first).hasSuffix("12020804"),
-                      "無槓種走 kanOperation（暗槓優先），實際 bytes=\(hex(captured.first))")
+        XCTAssertTrue(captured.isEmpty)
+        XCTAssertEqual(store.pending, snapshot)
     }
 
     /// 和牌型也由 oplist 決定：oplist 只給榮和就送 type=9
@@ -582,12 +643,13 @@ final class AutoPlayActionExecutorTests: XCTestCase {
     private func injectResponseForSend(hasError: Bool) -> LiqiActionSender {
         let sender = LiqiActionSender()
         sender.sendHandler = { base64 in
-            if let data = Data(base64Encoded: base64), data.count >= 3 {
-                let msgId = Int(data[1]) | (Int(data[2]) << 8)
-                // field1 存在＝有 error（見 LiqiResponseRecord.hasError）
+            if let data = Data(base64Encoded: base64),
+               case .success(let request) = LiqiEnvelope.decode(data),
+               let msgId = request.msgId, let method = request.method {
+                // 非零 Error.code 代表拒絕。
                 let fields: [String: Any] = hasError ? ["field1": Data([0x08, 0xEC, 0x07])] : [:]
                 LiqiResponseStore.shared.recordResponse(
-                    msgId: msgId, method: ".lq.FastTest.inputOperation", fields: fields)
+                    msgId: Int(msgId), method: method, fields: fields)
             }
             return self.ok()
         }
@@ -639,7 +701,7 @@ final class AutoPlayActionExecutorTests: XCTestCase {
         private(set) var waitCalls = 0
         private(set) var lastTimeoutMs: Int?
         init(echoed: Bool) { self.echoed = echoed }
-        func waitForEcho(after baseline: UInt64, timeoutMs: Int) async -> Bool {
+        func waitForEcho(_ expected: SelfActionEcho, after baseline: UInt64, timeoutMs: Int) async -> Bool {
             waitCalls += 1
             lastTimeoutMs = timeoutMs
             return echoed

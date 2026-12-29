@@ -185,8 +185,9 @@ struct BotChiTool: MCPTool {
         let awaitMs = arguments["awaitResponseMs"] as? Int ?? MCPArguments.inGameAwaitMs
 
         let spec = LiqiRequestBuilder.chi(index: index)
-        let outcome = await nakiContext.sendLiqi(spec, awaitResponseMs: awaitMs)
-        let combos = LiqiOperationStore.shared.pending?.operation(of: .chi)?.combination ?? []
+        let snapshot = LiqiOperationStore.shared.pending
+        let combos = snapshot?.operation(of: .chi)?.combination ?? []
+        let outcome = await nakiContext.sendGameAction(spec, for: snapshot, awaitResponseMs: awaitMs)
         return LiqiToolResult.dictionaryLoggingRejection(outcome, spec: spec,
                                                          extra: ["index": Int(index),
                                                                  "availableCombinations": combos])
@@ -224,8 +225,9 @@ struct BotPonTool: MCPTool {
         let awaitMs = arguments["awaitResponseMs"] as? Int ?? MCPArguments.inGameAwaitMs
 
         let spec = LiqiRequestBuilder.pon(index: index)
-        let outcome = await nakiContext.sendLiqi(spec, awaitResponseMs: awaitMs)
-        let combos = LiqiOperationStore.shared.pending?.operation(of: .pon)?.combination ?? []
+        let snapshot = LiqiOperationStore.shared.pending
+        let combos = snapshot?.operation(of: .pon)?.combination ?? []
+        let outcome = await nakiContext.sendGameAction(spec, for: snapshot, awaitResponseMs: awaitMs)
         return LiqiToolResult.dictionaryLoggingRejection(outcome, spec: spec,
                                                          extra: ["index": Int(index),
                                                                  "availableCombinations": combos])

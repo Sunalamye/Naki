@@ -17,7 +17,7 @@ import XCTest
 final class BridgeCharacterizationTests: XCTestCase {
 
     private let accountId = 123456
-    private static let hand13 = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "1p", "2p", "3p", "4p"]
+    private nonisolated static let hand13 = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "1p", "2p", "3p", "4p"]
 
     private func packed(_ values: [Int]) -> [UInt8] {
         values.flatMap { LiqiEncoder.encodeVarint(UInt64(bitPattern: Int64($0))) }
@@ -152,7 +152,7 @@ final class BridgeCharacterizationTests: XCTestCase {
             [newRound(scores: .bytes(field: 6, value: packed([35000, 35000, 35000])))])
         add("newRound.sanmaFourScores", seatList: sanma, [newRound()])
         add("newRound.sanmaOya", seatList: sanma,
-            [newRound(ju: 1, tiles: h + ["7z"], scores: .bytes(field: 6, value: packed([35000, 35000, 35000])))])
+            [newRound(ju: 2, tiles: h + ["7z"], scores: .bytes(field: 6, value: packed([35000, 35000, 35000])))])
         add("newRound.opEmpty", [newRound(operation: oplist(seat: 2, types: []))])
         add("newRound.opValid", [newRound(ju: 2, tiles: h + ["7z"], operation: oplist(seat: 2, types: [(1, []), (9, [])]))])
         add("newRound.opWithoutType", [newRound(operation: .message(field: 7, fields: [

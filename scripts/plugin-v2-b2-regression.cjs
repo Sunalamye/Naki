@@ -79,7 +79,9 @@ function pollute(t) {
 
 test('untainted guard plugin that returns normally lets the guarded request go out as the original object', () => {
   const t = page();
+  assert.equal(t.c.__nakiPlugins.requiresPageReload(ID), false);
   guardPlugin(t.c);
+  assert.equal(t.c.__nakiPlugins.requiresPageReload(ID), true);
   const req = request(20, SKIN, [8, 1]);
   t.lobby.send(req);
   assert.equal(t.lobby.sent[0], req);
@@ -107,6 +109,7 @@ test('N1: after pollution, disabling the plugin keeps the guard — guarded requ
   pollute(t);
   assert.equal(t.events('tainted').length, 1);
   t.c.__nakiPlugins.disable(ID);
+  assert.equal(t.c.__nakiPlugins.requiresPageReload(ID), true);
   t.lobby.send(request(22, SKIN, [8, 1]));
   t.lobby.send(request(23, BEAT));
   await tick();
@@ -3733,11 +3736,19 @@ test('PS-61 (r11 41, r12 44): with the nickname mask on and a Blob unexpanded, a
     const name = [...Buffer.from('Alice')], view = [0x22, name.length, ...name];
     const real = t.c.__nakiHideNames.observe;
     if (mode === 'mask throws before changing') t.c.__nakiHideNames.observe = () => { throw new Error('mask broke'); };
-    if (mode === 'mask throws after changing') t.c.__nakiHideNames.observe = (v, d) => { real(v, d); throw new Error('mask broke late'); };
+    let nameBeforeFailure;
+    if (mode === 'mask throws after changing') t.c.__nakiHideNames.observe = (v, d, info) => {
+      real(v, d, info);
+      nameBeforeFailure = Buffer.from(v.slice(-5)).toString();
+      throw new Error('mask broke late');
+    };
     t.lobby.receive(response(2011, [18, view.length, ...view]));
     held.open();
     await tick(); await tick();
     const game = t.game.slice(-1)[0], swift = t.toSwift('receive').find(b => b[0] === 3 && (b[1] | (b[2] << 8)) === 2011);
+    if (mode === 'mask throws after changing') {
+      assert.equal(nameBeforeFailure, 'P1   ', 'mask must change the shared view before the forced error');
+    }
     assert.equal(Buffer.from(game.slice(-5)).toString(), broken ? 'Alice' : 'P1   ', label);
     assert.deepEqual(plain(seen), [game], label + ': the plugin sees what the game got');
     assert.deepEqual(swift, game, label + ': Swift too');
@@ -4317,9 +4328,9 @@ test('IR-5: respondLocally on a lobby method (lobby or game connection) — noth
   assert.equal(t.lobby.sent[0], req, 'no proposal: the original object goes out');
 });
 
-test('IR-6: respondLocally does not exist for the send-forbidden list, the two cancel methods, FastTest or Route — rewriteAllow cannot unlock it; isRespondForbidden answers the same', () => {
+test('IR-6: respondLocally does not exist for the send-forbidden list, match cancellations, room changes, FastTest or Route — rewriteAllow cannot unlock it; isRespondForbidden answers the same', () => {
   const forbidden = ['.lq.Lobby.login', '.lq.Lobby.oauth2Login', '.lq.Lobby.emailLogin', '.lq.Lobby.startUnifiedMatch', '.lq.Lobby.matchGame',
-    '.lq.Lobby.cancelUnifiedMatch', '.lq.Lobby.cancelMatch', OP, HB];
+    '.lq.Lobby.cancelUnifiedMatch', '.lq.Lobby.cancelMatch', '.lq.Lobby.joinRoom', '.lq.Lobby.createRoom', OP, HB];
   const t = page();
   const got = responder(t, 'ir6', { methods: [...forbidden, INFO], grant: { rewriteAllow: forbidden }, respond: ctx => typeof ctx.respondLocally });
   forbidden.forEach((m, i) => t.lobby.send(request(1550 + i, m)));

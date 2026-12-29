@@ -141,3 +141,66 @@ final class LiqiResponseStoreTests: XCTestCase {
         XCTAssertEqual(parsed?["socketId"] as? Int, 5)
     }
 }
+
+extension LiqiResponseStoreTests {
+    @MainActor
+    func testWrappingMessageIDsNeverReplaysAcknowledgements() async throws {
+        for previousMethod in [LiqiRequestBuilder.heatbeat(), LiqiRequestBuilder.confirmNewRound()] {
+            let cache = LiqiResponseStore(allocator: LiqiMsgIdAllocator())
+            let sender = LiqiActionSender(responses: cache)
+            sender.sendHandler = { _ in .init(success: true, detail: "fixture", socketId: 8) }
+            let previous = await sender.send(previousMethod)
+            XCTAssertTrue(cache.capture(["type":"response", "id":Int(previous.msgId),
+                                         "socketId":8, "method":previousMethod.method, "data":[:]]))
+            let current = LiqiRequestBuilder.confirmNewRound()
+            sender.sendHandler = { _ in .failure("no_game_gateway_connection") }
+            for _ in LiqiMsgIdAllocator.rangeStart..<LiqiMsgIdAllocator.rangeEnd {
+                let failed = await sender.send(current)
+                XCTAssertFalse(failed.success)
+            }
+            XCTAssertNotNil(cache.response(forMsgId: previous.msgId))
+            sender.sendHandler = { _ in .init(success: true, detail: "fixture", socketId: 8) }
+            let wrapped = await sender.sendAwaitingResponse(current, awaitResponseMs: 5)
+            XCTAssertEqual(wrapped.sent?.msgId, previous.msgId)
+            XCTAssertNil(wrapped.response)
+        }
+    }
+
+    @MainActor
+    func testMatchingReplyMayArriveBeforeSendReturnsAndMustBelongToItsMethodAndSocket() async {
+        let spec = LiqiRequestBuilder.confirmNewRound()
+        for kind in ["matching", "method", "socket", "reset", "replaced", "evicted"] {
+            let cache = LiqiResponseStore(allocator: LiqiMsgIdAllocator())
+            let sender = LiqiActionSender(responses: cache)
+            sender.sendHandler = { _ in
+                let id = Int(LiqiMsgIdAllocator.rangeStart)
+                let method = kind == "method" ? LiqiRequestBuilder.heatbeat().method : spec.method
+                let socket = kind == "socket" ? 2 : 1
+                if kind == "replaced" { cache.beginSend(UInt16(id), waiter: nil) }
+                XCTAssertTrue(cache.capture(["type":"response","id":id,"socketId":socket,"method":method,"data":[:]]))
+                if kind == "reset" { cache.reset() }
+                if kind == "evicted" {
+                    for n in 1...32 { cache.recordResponse(msgId:id + n,method:method,fields:[:]) }
+                    XCTAssertNil(cache.response(forMsgId: UInt16(id)))
+                }
+                return .init(success:true, detail:"fixture", socketId:1)
+            }
+            let result = await sender.sendAwaitingResponse(spec, awaitResponseMs: 10)
+            XCTAssertEqual(result.response != nil, kind == "matching" || kind == "evicted", kind)
+        }
+    }
+
+    func testOldWaitCleanupCannotRemoveNewWaitForSameID() {
+        let cache = LiqiResponseStore(allocator: LiqiMsgIdAllocator())
+        let old = LiqiResponseStore.Waiter(method: "test")
+        let fresh = LiqiResponseStore.Waiter(method: "test")
+        cache.beginSend(31, waiter: old)
+        cache.beginSend(31, waiter: fresh)
+        cache.finishWait(31, waiter: old)
+        cache.recordResponse(msgId: 31, method: "test", fields: [:])
+        XCTAssertNil(cache.response(for: 31, waiter: old, socketId: nil))
+        XCTAssertNotNil(cache.response(for: 31, waiter: fresh, socketId: nil))
+        cache.finishWait(31, waiter: fresh)
+        XCTAssertNil(cache.response(for: 31, waiter: fresh, socketId: nil))
+    }
+}

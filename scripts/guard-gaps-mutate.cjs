@@ -1,12 +1,12 @@
 // Run: node scripts/guard-gaps-mutate.cjs [--from N] [--to M] [--log <path>]
 // guard-gaps 送出守衛的變異測試：逐一把 MUTANTS 的字串替換套到 naki-plugins.js（第三欄指定時改套該檔，如 naki-websocket.js），跑 b2／v2／p4 三套 node 回歸，
-// 至少一條 not ok 才算殺掉。先跑未變異基線，基線必須 0 fail；存活只准 EQUIVALENT 內的等價變異，否則 exit 1。
+// 先跑 0 fail 的基線。相同測試跑完且至少一條 not ok 才算抓到。中斷、缺失、跳過、非預期存活都會失敗。
 // b2 需要 naki-plugins repo（NAKI_PLUGINS_DIR，預設 ../naki-plugins）。--from／--to 分段（索引以 MUTANTS 為準，含頭不含尾）。
 // 用法與歷史見 docs/archive/notes/guard-gaps-implementation-notes.md「變異 harness」。
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFile } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const jsDir = path.join(root, 'command/Resources/JavaScript');
@@ -177,7 +177,7 @@ const MUTANTS = [
   ["PS77 接收不可信不結案既有注入", [["if (k.indexOf(prefix) !== 0) return;\n                var injection = injectedMsgIds.get(k);", "return;\n                var injection = injectedMsgIds.get(k);"]]],
   ["PS78 接收不可信不拒發新注入", [["            untrustedSockets.add(socketId);\n            recvLostSockets.add(String(socketId));", "            recvLostSockets.add(String(socketId));"]]],
   ["PS79 flush 中佇列空時同步封包不排隊", [["(info.recvQueue.length || info.flushing)", "info.recvQueue.length"]], "naki-websocket.js"],
-  ["PS80 排隊快照取在遮罩之前", [["try { nakiNicknameMask.observe(view, 'receive'); entry.view = view.slice(); }", "entry.view = view.slice(); try { nakiNicknameMask.observe(view, 'receive'); }"]], "naki-websocket.js"],
+  ["PS80 排隊快照取在遮罩之前", [["try { nakiNicknameMask.observe(view, 'receive', info); entry.view = view.slice(); }", "entry.view = view.slice(); try { nakiNicknameMask.observe(view, 'receive', info); }"]], "naki-websocket.js"],
   ["PS81 遮罩拋錯不留快照", [["entry.view = original; }", "}"]], "naki-websocket.js"],
   ["PS82 溢出不宣告接收不可信", [["        receiveLost(wsId, info, 'receive_queue_overflow');\n        info.recvQueue.forEach", "        info.recvQueue.forEach"]], "naki-websocket.js"],
   ["PS83 溢出不放棄待展開項", [["        info.recvQueue.forEach(function(e) { if (!e.ready) { e.ready = true; e.view = null; } });\n", ""]], "naki-websocket.js"],
@@ -214,7 +214,7 @@ const MUTANTS = [
   ["RL2 failSafe 照送不看提案", [["                if (tx && tx.local) {\n                    var ok = localOk(", "                if (false) {\n                    var ok = localOk("]]],
   ["RL3 本地結局不推進遊戲最後號碼", [["            else if (mark) gameLast(raw.wsId, mark.msgId, mark.order);\n", ""]]],
   ["RL4 failSafe 擋下不推進遊戲最後號碼", [["            if (sender === undefined && verdict.msgId != null) gameLast(socketId, verdict.msgId, orderOf(tx));\n", ""]]],
-  ["RL5 禁用名單少 cancelMatch", [["var RESPOND_FORBIDDEN_METHODS = ['.lq.Lobby.cancelUnifiedMatch', '.lq.Lobby.cancelMatch'];", "var RESPOND_FORBIDDEN_METHODS = ['.lq.Lobby.cancelUnifiedMatch'];"]]],
+  ["RL5 禁用名單少 cancelMatch", [["'.lq.Lobby.cancelUnifiedMatch', '.lq.Lobby.cancelMatch',", "'.lq.Lobby.cancelUnifiedMatch',"]]],
   ["RL6 不查 too_late", [["                else if (!openCtx.has(ctx)) reason = 'too_late';\n", ""]]],
   ["RL7 不查 rewritten", [["                    else if (!sameBytes(raw.bytes, raw.sendOriginal)) reason = 'rewritten';\n", ""]]],
   ["RL8 後到者覆蓋提案", [["                    else if (tx.local) reason = 'already_responded';\n", ""]]],
@@ -279,11 +279,68 @@ const MUTANTS = [
   ["R6-2 送 Swift 失敗丟棄不記 log", [["if (!sent) return drop('送 Swift 失敗');", "if (!sent) return;"]], "naki-websocket.js"],
 ];
 
+if (!Number.isSafeInteger(from) || from < 0 || from >= MUTANTS.length ||
+    (to !== Infinity && (!Number.isSafeInteger(to) || to <= from))) {
+  console.error('INVALID --from / --to：請指定至少一個可執行的變異');
+  process.exit(1);
+}
+
 const read = file => fs.readFileSync(path.join(jsDir, file), 'utf8');
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-gaps-mutate-'));
+process.once('exit', () => fs.rmSync(work, { recursive: true, force: true }));
+
+// 同步等待會阻塞父程序的訊號處理，子程序仍在跑時必須可以中止。
+const interrupted = Symbol('interrupted');
+let runner = null, stopCode = 0;
+function stop(code) {
+  if (stopCode) return;
+  process.exitCode = stopCode = code;
+  const child = runner;
+  if (!child) return;
+  child.kill('SIGTERM');
+  setTimeout(() => { if (runner === child) child.kill('SIGKILL'); }, 1000).unref();
+}
+process.on('SIGINT', () => stop(130));
+process.on('SIGTERM', () => stop(143));
+
+function runSuite(file, env) {
+  return new Promise(resolve => {
+    const options = { cwd: root, env, encoding: 'utf8', timeout: 300000, killSignal: 'SIGKILL' };
+    runner = execFile(process.execPath, [file], options, (error, stdout) => {
+      const { exitCode: status, signalCode: signal } = runner;
+      runner = null;
+      // 正常斷言失敗也會由 execFile 回傳 Error。只把數字退出碼交給 TAP 統計判讀。
+      resolve({ status, signal, stdout, error: error && !Number.isInteger(error.code) ? error : null });
+    });
+  });
+}
 const log = line => { console.log(line); if (logPath) fs.appendFileSync(logPath, line + '\n'); };
 
-function run(code, file = 'naki-plugins.js') {
+// TAP 裡的失敗才是行為差異。程序錯誤或少跑測試都不能增加抓到的數量。
+const controls = new Map();
+function readSuite(name, result) {
+  const out = result.stdout || '';
+  const cases = Array.from(out.matchAll(/^(not ok|ok) (\d+) - (.+)$/gm));
+  const failures = cases.filter(m => m[1] === 'not ok');
+  const names = cases.map(m => m[3]);
+  const expected = controls.get(name);
+  const counts = { tests: cases.length, pass: cases.length - failures.length, fail: failures.length,
+    skipped: 0, cancelled: 0, todo: 0 };
+  const totals = Array.from(out.matchAll(/^# (tests|pass|fail|skipped|cancelled|todo) (\d+)$/gm));
+  if (result.error || result.signal || result.status !== (failures.length ? 1 : 0) || !cases.length ||
+      cases.some((m, i) => Number(m[2]) !== i + 1) ||
+      totals.length !== Object.keys(counts).length ||
+      !Object.entries(counts).every(([key, n]) => totals.some(m => m[1] === key && Number(m[2]) === n)) ||
+      (expected && (expected.length !== names.length || expected.some((test, i) => test !== names[i])))) {
+    const cause = result.error?.code || result.signal || 'exit ' + result.status;
+    log('INVALID ' + name + ' (' + cause + ')：測試未完整執行或與基線不符');
+    process.exit(1);
+  }
+  if (!expected) controls.set(name, names);
+  return failures.map(m => name + ': ' + m[0]);
+}
+
+async function run(code, file = 'naki-plugins.js') {
   const dir = path.join(work, 'tree');
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
@@ -299,31 +356,38 @@ function run(code, file = 'naki-plugins.js') {
   ];
   const fails = [];
   for (const [name, file, e] of suites) {
-    const r = spawnSync(process.execPath, [file], { cwd: root, env: e, encoding: 'utf8', timeout: 300000 });
-    const out = r.stdout || '';
-    out.split('\n').filter(l => l.startsWith('not ok')).forEach(l => fails.push(name + ': ' + l));
-    if (!/^# tests \d+/m.test(out)) fails.push(name + ': 沒有 TAP 摘要（崩潰或逾時）' + String(r.stderr || '').slice(-200));
+    if (stopCode) throw interrupted;
+    const r = await runSuite(file, e);
+    if (stopCode) throw interrupted;
+    fails.push(...readSuite(name, r));
   }
   return fails;
 }
 
-const base = run(read('naki-plugins.js'));
-log('BASE（未變異）: ' + base.length + ' fail' + base.map(f => '\n   ' + f).join(''));
-if (base.length) { log('基線不是 0 fail，停止'); process.exit(1); }
-let killed = 0, survivors = [];
-MUTANTS.forEach(([name, pairs, file = 'naki-plugins.js'], i) => {
-  if (i < from || i >= to) return;
-  let code = read(file);
-  for (const [a, b] of pairs) {
-    if (code.split(a).length !== 2) { log(`[${i}] ${name}: 替換字串不唯一或不存在，變異定義過期`); process.exitCode = 1; return; }
-    code = code.replace(a, () => b);
+async function main() {
+  const base = await run(read('naki-plugins.js'));
+  log('BASE（未變異）: ' + base.length + ' fail' + base.map(f => '\n   ' + f).join(''));
+  if (base.length) { log('基線不是 0 fail，停止'); process.exit(1); }
+  let killed = 0, survivors = [];
+  cases: for (const [i, [name, pairs, file = 'naki-plugins.js']] of MUTANTS.entries()) {
+    if (i < from || i >= to) continue;
+    let code = read(file);
+    for (const [a, b] of pairs) {
+      if (code.split(a).length !== 2) { log(`[${i}] ${name}: 替換字串不唯一或不存在，變異定義過期`); process.exitCode = 1; continue cases; }
+      code = code.replace(a, () => b);
+    }
+    const fails = await run(code, file);
+    if (fails.length) killed++; else survivors.push(name);
+    log(`[${i}] ${name}: ${fails.length ? 'KILLED' : 'SURVIVED'} (${fails.length} fail)` + fails.slice(0, 4).map(f => '\n   ' + f).join(''));
   }
-  const fails = run(code, file);
-  if (fails.length) killed++; else survivors.push(name);
-  log(`[${i}] ${name}: ${fails.length ? 'KILLED' : 'SURVIVED'} (${fails.length} fail)` + fails.slice(0, 4).map(f => '\n   ' + f).join(''));
+  const ran = MUTANTS.filter((_, i) => i >= from && i < to).length;
+  log(`TOTAL ${killed}/${ran} killed（${from}–${Math.min(to, MUTANTS.length)}，共 ${MUTANTS.length} 個定義）`);
+  const unexpected = survivors.filter(n => !EQUIVALENT.includes(n.split(' ')[0]));
+  if (unexpected.length) { log('非等價存活：' + unexpected.join('、')); process.exitCode = 1; }
+}
+
+main().catch(error => {
+  if (error === interrupted) return;
+  console.error(error);
+  process.exitCode = 1;
 });
-const ran = MUTANTS.filter((_, i) => i >= from && i < to).length;
-log(`TOTAL ${killed}/${ran} killed（${from}–${Math.min(to, MUTANTS.length)}，共 ${MUTANTS.length} 個定義）`);
-const unexpected = survivors.filter(n => !EQUIVALENT.includes(n.split(' ')[0]));
-if (unexpected.length) { log('非等價存活：' + unexpected.join('、')); process.exitCode = 1; }
-fs.rmSync(work, { recursive: true, force: true });

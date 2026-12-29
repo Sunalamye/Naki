@@ -80,7 +80,9 @@ final class SettingsStore {
 
     /// 預設落點的唯一出入口（inline 初值（`init()` 路徑）、`defaults`、`AutoPlayModeStore.defaults`、`L10n.defaults`、
     /// `ObservedMatchSids.shared`、ContentView 的 `@AppStorage`、所有 `load…(from:)`／`save…(to:)` 的預設參數）。
-    nonisolated static let standard = resolveDefaults(environment: ProcessInfo.processInfo.environment)
+    /// Foundation 允許多執行緒共用同一個 UserDefaults。只豁免這個固定參照，
+    /// 不替任意 UserDefaults 子類別宣告 Sendable，也不改變各個測試 host 的儲存位置。
+    nonisolated(unsafe) static let standard = resolveDefaults(environment: ProcessInfo.processInfo.environment)
 
     private nonisolated static let uiTestSuite = "naki.tests.ui"
 
@@ -197,7 +199,7 @@ final class SettingsStore {
     }
 
     /// 已啟用插件的 id 集合。**預設空集合——所有插件預設關閉**（§6.4）。
-    /// 改變**立即生效**：`NakiRuntime.setPluginEnabled` 走熱插拔（`hotApplyPlugin` 呼叫 enable/disable JS，不必重載頁面）；
+    /// 一般插件**立即生效**，帶送出守衛的插件啟用需重載：`NakiRuntime.setPluginEnabled` 走熱插拔（`hotApplyPlugin` 呼叫 enable/disable JS，不必重載頁面）；
     /// 頁面重載時，第二個 WKUserScript 在 document start 依這個集合注入。
     var enabledPluginIds: Set<String> = SettingsStore.loadEnabledPluginIds() {
         didSet {
@@ -490,10 +492,14 @@ final class SettingsStore {
         defaults.string(forKey: cloudModel3PKey) ?? ""
     }
 
+    /// 設定頁用此版本區分探測結果，金鑰及其片段都不進 SwiftUI 的 task id。
+    private(set) var cloudProbeRevision: UInt64 = 0
+
     /// 啟用雲端推論。開著但 URL/key 缺任一 ⇒ 實際仍是本地（`CloudInferenceConfig.isActive`）。
     var cloudInferenceEnabled: Bool = SettingsStore.loadCloudInferenceEnabled() {
         didSet {
             guard cloudInferenceEnabled != oldValue else { return }
+            cloudProbeRevision &+= 1
             defaults.set(cloudInferenceEnabled, forKey: Self.cloudEnabledKey)
         }
     }
@@ -502,6 +508,7 @@ final class SettingsStore {
     var cloudServerURL: String = SettingsStore.loadCloudServerURL() {
         didSet {
             guard cloudServerURL != oldValue else { return }
+            cloudProbeRevision &+= 1
             defaults.set(cloudServerURL, forKey: Self.cloudBaseURLKey)
         }
     }
@@ -510,6 +517,7 @@ final class SettingsStore {
     var cloudAPIKey: String = CloudKeyStore.load() {
         didSet {
             guard cloudAPIKey != oldValue else { return }
+            cloudProbeRevision &+= 1
             CloudKeyStore.save(cloudAPIKey)
         }
     }

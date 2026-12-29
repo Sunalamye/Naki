@@ -63,10 +63,11 @@ Repo 根目錄另有：
 
 ## 歷史工作紀錄（非 current truth）
 
-下列 `*-implementation-notes.md` 在 repo 根目錄，是各工作包當時的實作筆記：記錄做了什麼、為什麼、偏離了什麼，**不代表現況**。查現況先看上面的 current truth 文件與原始碼。專案 `CLAUDE.md` 要求每個工作包維護對應的筆記，所以不搬檔。
+工作包筆記位於 `docs/archive/notes/`，記錄當時的決策與驗證。現況以技術基準和原始碼為準。
 
 | 檔案 | 主題（日期） |
 |------|------|
+| [牌局狀態機修正](archive/notes/state-fixes-implementation-notes.md) | 立直、寶牌、授權、重試與模型驗證（2026-12-27） |
 | [docs/archive/notes/code-audit-implementation-notes.md](../code-audit-implementation-notes.md) | 全程式碼審查與修正（2026-09-30） |
 | [docs/archive/notes/reverify-implementation-notes.md](../reverify-implementation-notes.md) | 全程式碼復驗與變異測試（2026-10-08） |
 | [docs/archive/notes/l10n-implementation-notes.md](../l10n-implementation-notes.md) | 多國語系（2026-10-01） |

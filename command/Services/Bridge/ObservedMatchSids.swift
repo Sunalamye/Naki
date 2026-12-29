@@ -63,7 +63,17 @@ final class ObservedMatchSids {
     private(set) var observations: [Observation] = []
 
     /// 剛送出、還在等 `start_game` 回填類型的 sid
-    private var awaitingGameKind: String?
+    private struct Queue {
+        let id = UUID()
+        let sid: String
+        let version: String
+        let socketId: Int?
+        let fromNaki: Bool
+    }
+
+    private var awaitingGameKind: Queue?
+    // 自送猜測不落盤。等自己的回覆到達再取代客戶端的排隊，拒絕時不影響它。
+    private var pendingCandidate: Queue?
 
     /// 只留最近這麼多組，避免長時間執行後無限成長；也決定續局能找到多舊的 sid
     private static let observationLimit = 20
@@ -94,14 +104,14 @@ final class ObservedMatchSids {
         func redirect(to defaults: UserDefaults) {
             self.defaults = defaults
             observations = Self.load(from: defaults)
-            awaitingGameKind = nil
+            cancelAwaitingGameKind()
         }
     #endif
 
     /// 清空（測試用）
     func reset() {
         observations.removeAll()
-        awaitingGameKind = nil
+        cancelAwaitingGameKind()
         defaults.removeObject(forKey: Self.storageKey)
     }
 
@@ -110,7 +120,14 @@ final class ObservedMatchSids {
     private static func load(from defaults: UserDefaults) -> [Observation] {
         guard let data = defaults.data(forKey: storageKey) else { return [] }
         // 解不開就當沒有：舊格式或壞掉的資料不該讓 App 帶著錯的 sid 去排隊
-        return (try? JSONDecoder().decode([Observation].self, from: data)) ?? []
+        var records = (try? JSONDecoder().decode([Observation].self, from: data)) ?? []
+        // 舊版本可能以友人房的人數覆寫已確認的 sid。保留觀察紀錄，矛盾的人數等下次開局確認。
+        for index in records.indices {
+            if let expected = MatchSid.expectedSanma(records[index].sid), records[index].is3P != expected {
+                records[index].is3P = nil
+            }
+        }
+        return records
     }
 
     private func save() {
@@ -119,10 +136,37 @@ final class ObservedMatchSids {
     }
 
     /// 記錄一次 `startUnifiedMatch` 的參數
-    func record(sid: String, clientVersionString: String) {
-        guard !sid.isEmpty else { return }
-        // 不論是新的還是看過的，都要等這次開出來的對局來確認類型
-        awaitingGameKind = sid
+    @discardableResult
+    func record(sid: String, clientVersionString: String, socketId: Int? = nil,
+                fromNaki: Bool = false) -> UUID? {
+        guard !sid.isEmpty else { cancelAwaitingGameKind(); return nil }
+        let queue = Queue(sid: sid, version: clientVersionString, socketId: socketId, fromNaki: fromNaki)
+        if fromNaki {
+            pendingCandidate = queue
+        } else {
+            pendingCandidate = nil
+            awaitingGameKind = queue
+            observe(sid: sid, clientVersionString: clientVersionString)
+        }
+        return queue.id
+    }
+
+    /// 只結算相對應的排隊。舊請求的遲到回覆不可撤銷或復活新請求。
+    func matchReplied(_ id: UUID, accepted: Bool) {
+        if let candidate = pendingCandidate, candidate.id == id {
+            pendingCandidate = nil
+            if accepted { awaitingGameKind = candidate }
+        } else if awaitingGameKind?.id == id && !accepted {
+            awaitingGameKind = nil
+        }
+    }
+
+    func connectionClosed(_ socketId: Int) {
+        if awaitingGameKind?.socketId == socketId { awaitingGameKind = nil }
+        if pendingCandidate?.socketId == socketId { cancelAwaitingGameKind() }
+    }
+
+    private func observe(sid: String, clientVersionString: String) {
 
         if let index = observations.firstIndex(where: {
             $0.sid == sid && $0.clientVersionString == clientVersionString
@@ -144,6 +188,7 @@ final class ObservedMatchSids {
 
     /// 取消匹配：不會有對局開出來，清掉待回填的 sid
     func cancelAwaitingGameKind() {
+        pendingCandidate = nil
         awaitingGameKind = nil
     }
 
@@ -153,8 +198,17 @@ final class ObservedMatchSids {
     /// 重連 replay 也會發 `start_game`，沒有待回填的 sid 時直接忽略，
     /// 免得把友人房的三麻標記到某個段位場 sid 上。
     func gameDidStart(is3P: Bool) {
-        guard let sid = awaitingGameKind else { return }
-        awaitingGameKind = nil
+        defer { cancelAwaitingGameKind() }
+        guard pendingCandidate == nil, let queue = awaitingGameKind else { return }
+        let sid = queue.sid
+        let expected = MatchSid.expectedSanma(sid)
+        if let expected, expected != is3P { return }
+        if queue.fromNaki {
+            // 只升格有客戶端 group 依據、回覆已受理且與開局人數相符的表中候選。
+            guard expected == is3P, let group = MatchSid.group(of: sid),
+                  observations.contains(where: { MatchSid.group(of: $0.sid) == group }) else { return }
+            observe(sid: sid, clientVersionString: queue.version)
+        }
 
         var changed = false
         for index in observations.indices where observations[index].sid == sid {
@@ -202,12 +256,12 @@ final class ObservedMatchSids {
                 return entry
             },
             "knownSids": knownSids,
-            "source": "遊戲自己送的 .lq.Lobby.startUnifiedMatch（match_sid=1, client_version_string=2）",
+            "source": "客戶端的 startUnifiedMatch，以及受理後已由開局確認的續局候選",
             "note": observations.isEmpty
                 ? "還沒觀察到。在遊戲裡自己點一次段位場的場次入口，客戶端就會送 "
                   + "startUnifiedMatch，這裡才會有資料。match_sid 沒有靜態表可查——"
                   + "liqi.json 裡沒有任何訊息會產生它。"
-                : "每一組是使用者實際點過的一個場次入口。Naki 不宣稱 sid 對應哪個房間，"
+                : "每一組是客戶端觀察值或已確認的續局候選。Naki 不宣稱 sid 對應哪個房間，"
                   + "要對應請回想當下點的是哪個入口。"
         ]
         if let latest {

@@ -242,7 +242,7 @@ struct GameDiscardTool: MCPTool {
                                            arguments: arguments,
                                            snapshot: snapshot)
         let awaitMs = arguments["awaitResponseMs"] as? Int ?? MCPArguments.inGameAwaitMs
-        let outcome = await nakiContext.sendLiqi(spec, awaitResponseMs: awaitMs)
+        let outcome = await nakiContext.sendGameAction(spec, for: snapshot, awaitResponseMs: awaitMs)
         return LiqiToolResult.dictionaryLoggingRejection(outcome, spec: spec,
                                                          extra: ["tile": arguments["tile"] as? String ?? "",
                                                                  "moqie": arguments["moqie"] as? Bool ?? false])
@@ -258,7 +258,7 @@ struct GameActionTool: MCPTool {
         執行遊戲動作，送出對應的 Liqi REQUEST。\
         action: discard / riichi（需 tile）、chi / pon / kan（可帶 index）、\
         tsumo / ron / hora / kyushu / babei / pass。hora 只在 game_ops 有自摸／榮和授權時送出，\
-        沒有快照或授權就回錯誤（fail closed）。\
+        全部動作都須符合當前待處理操作，已受理的同批不得重送。\
         kan 未指定 kanType 時依 game_ops 推導（暗槓→加槓→大明槓）；\
         pass 依 game_ops 判斷送 inputChiPengGang 或 inputOperation。
         """
@@ -292,7 +292,7 @@ struct GameActionTool: MCPTool {
                                            arguments: arguments,
                                            snapshot: snapshot)
         let awaitMs = arguments["awaitResponseMs"] as? Int ?? MCPArguments.inGameAwaitMs
-        let outcome = await nakiContext.sendLiqi(spec, awaitResponseMs: awaitMs)
+        let outcome = await nakiContext.sendGameAction(spec, for: snapshot, awaitResponseMs: awaitMs)
         return LiqiToolResult.dictionaryLoggingRejection(outcome, spec: spec,
                                                          extra: ["action": action])
     }
@@ -306,7 +306,7 @@ struct GameActionVerifyTool: MCPTool {
     static let description = """
         執行遊戲動作並驗證是否真的生效。驗證訊號改為協定層：\
         (1) 伺服器對該 msgId 的 RESPONSE；(2) 可用操作快照的 sequence 是否被推進／清空\
-        （代表伺服器已推播新的對局動作）。\
+        （代表伺服器已推播新的對局動作）。明確拒絕時 verified 一律為 false。\
         取代舊的「等 oplist 清空 + 手牌數變化」JS 驗證（依賴已不存在的 DesktopMgr）。
         """
     static let inputSchema = MCPInputSchema(
@@ -335,13 +335,14 @@ struct GameActionVerifyTool: MCPTool {
 
         let store = LiqiOperationStore.shared
         let before = store.pending
+        let previousSequence = before?.sequence
         let timeout = max(0, arguments["timeout"] as? Int ?? 2000)
 
         let spec = try NakiGameAction.spec(action: action,
                                            arguments: arguments,
                                            snapshot: before)
         // 一半時間用來等 RESPONSE，另一半等對局動作推進
-        let outcome = await nakiContext.sendLiqi(spec, awaitResponseMs: timeout / 2)
+        let outcome = await nakiContext.sendGameAction(spec, for: before, awaitResponseMs: timeout / 2)
 
         var result = LiqiToolResult.dictionaryLoggingRejection(outcome, spec: spec, extra: ["action": action])
 
@@ -353,26 +354,31 @@ struct GameActionVerifyTool: MCPTool {
 
         // 等可用操作被推進（新 sequence）或清空
         let deadlineMs = timeout - timeout / 2
-        var waited = 0
-        var advanced = false
-        while waited < deadlineMs {
-            let now = store.pending
-            if now?.sequence != before?.sequence {
-                advanced = true
-                break
-            }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            waited += 50
+        let serverAccepted = outcome.response.map(LiqiToolResult.serverAccepted)
+        // 回覆抵達前就可能換批。即使不等待，也要觀察一次，且不得用後來的局況推翻明確拒絕。
+        var remaining = deadlineMs
+        var after = store.latest?.sequence
+        while after == previousSequence, remaining > 0, serverAccepted != false, !Task.isCancelled {
+            let interval = min(remaining, 50)
+            do { try await Task.sleep(for: .milliseconds(interval)) } catch { break }
+            remaining -= interval
+            after = store.latest?.sequence
         }
 
-        let serverAccepted = outcome.response.map(LiqiToolResult.serverAccepted)
-        result["verified"] = advanced || serverAccepted == true
+        let advanced = after != previousSequence
+        result["verified"] = serverAccepted ?? advanced
         result["opsAdvanced"] = advanced
         result["beforeSequence"] = before.map { Int($0.sequence) } ?? NSNull()
-        result["afterSequence"] = store.pending.map { Int($0.sequence) } ?? NSNull()
-        result["verifyReason"] = advanced
-            ? "ops_snapshot_advanced"
-            : (serverAccepted == true ? "server_response_without_error" : "no_signal_within_timeout")
+        result["afterSequence"] = after.map { Int($0) } ?? NSNull()
+        if serverAccepted == false {
+            result["verifyReason"] = "server_not_accepted"
+        } else if advanced {
+            result["verifyReason"] = "ops_snapshot_advanced"
+        } else if serverAccepted == true {
+            result["verifyReason"] = "server_response_without_error"
+        } else {
+            result["verifyReason"] = Task.isCancelled ? "cancelled" : "no_signal_within_timeout"
+        }
         result["verifyNote"] = "opsAdvanced=false 不代表失敗：若這個動作不會立刻產生新的可用操作"
             + "（例如打牌後輪到他家），只能靠 RESPONSE 判斷。"
         return result

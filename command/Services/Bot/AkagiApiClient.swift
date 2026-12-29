@@ -28,6 +28,24 @@ struct CloudReactResponse {
     let candidates: [CloudCandidate]
     /// 實際服務這次請求的模型 id。
     let model: String?
+    let nullIsRankedPass: Bool
+    let notice: CloudServerNotice?
+}
+
+/// 只保留可辨識的等級與代碼。伺服器自由文字可能夾帶帳戶資訊，不能抄到磁碟。
+struct CloudServerNotice: Equatable {
+    let level: String
+    let code: String
+
+    init?(_ raw: Any?, key: String) {
+        guard let object = raw as? [String: Any],
+              let value = object["code"] as? String,
+              value.range(of: #"\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z"#, options: .regularExpression) != nil,
+              key.isEmpty || !value.contains(key) else { return nil }
+        code = value
+        let severity = (object["level"] as? String)?.lowercased() ?? "info"
+        level = ["info", "warning", "warn", "error"].contains(severity) ? severity : "info"
+    }
 }
 
 /// top-k 的一列。
@@ -41,6 +59,12 @@ struct CloudModelInfo: Equatable {
     let id: String
     let game: String
     let desc: String
+
+    static func isUnavailable(_ selection: String, game: String, in models: [CloudModelInfo]?) -> Bool {
+        let id = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let models, !id.isEmpty else { return false }
+        return !models.contains { $0.id == id && ($0.game == game || $0.game.isEmpty) }
+    }
 }
 
 /// `GET /v3/key` 的回應：這把 key 的方案、到期與即時限額。
@@ -226,10 +250,14 @@ final class AkagiApiClient {
         }
         let object = try await post(path: "/v3/react", body: body,
                                     timeout: Self.reactTimeout, what: "react")
+        let candidates = Self.candidates(from: object["candidates"])
+        let first = (object["candidates"] as? [[String: Any]])?.first
         return CloudReactResponse(
             reaction: object["reaction"] as? [String: Any],
-            candidates: Self.candidates(from: object["candidates"]),
-            model: object["model"] as? String)
+            candidates: candidates,
+            model: (object["model"] as? String).map(redactingKey),
+            nullIsRankedPass: object["reaction"] is NSNull && first?["action"] as? String == "none",
+            notice: CloudServerNotice(object["message"], key: key))
     }
 
     /// `GET /v3/models` — 這把 key 可用的模型（回應包一層 `{"models": [...]}`）。
@@ -289,7 +317,8 @@ final class AkagiApiClient {
     private func redactingKey(_ message: String) -> String {
         let trimmed = CloudKeyStore.sanitized(key)
         // 空 key（`/healthz` 那條路）不必遮，也不能遮——會把整串訊息切碎。
-        guard trimmed.count >= 8 else { return message }
+        guard !trimmed.isEmpty else { return message }
+        if trimmed.count < 8 { return message.replacingOccurrences(of: trimmed, with: "***") }
         return message.replacingOccurrences(of: trimmed, with: "***\(trimmed.suffix(4))")
     }
 
@@ -322,13 +351,18 @@ final class AkagiApiClient {
         } catch {
             // localizedDescription 不含我們放進 header 的 key；URL 主機名
             // 是使用者自己輸入的，出現在錯誤裡有診斷價值、無洩漏問題。
-            throw CloudAPIError.transport(error.localizedDescription)
+            throw CloudAPIError.transport(redactingKey(error.localizedDescription))
         }
         guard let http = response as? HTTPURLResponse else {
             throw CloudAPIError.invalidResponse
         }
         guard (200..<300).contains(http.statusCode) else {
             // 伺服器約定：body 是 `{"error": "..."}`；解不出就取前 200 字。
+            // 422 的驗證細節可能含整段請求。只允許呼叫端對本機事件作匿名摘要。
+            if http.statusCode == 422 {
+                throw CloudAPIError.http(code: 422, message: "事件驗證失敗", retryAfter: nil,
+                                         isDefaultServer: isDefaultServer)
+            }
             let raw: String
             if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let error = object["error"] as? String {
@@ -336,17 +370,17 @@ final class AkagiApiClient {
             } else {
                 raw = String(decoding: data.prefix(200), as: UTF8.self)
             }
-            let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap { value -> String? in
+                guard let seconds = Double(value), seconds.isFinite, seconds >= 0 else { return nil }
+                return value
+            }
             throw CloudAPIError.http(code: http.statusCode, message: redactingKey(raw),
                                      retryAfter: retryAfter, isDefaultServer: isDefaultServer)
         }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CloudAPIError.invalidResponse
         }
-        // 原始回應落 log（debug 通道，非 event log）：伺服器給的數值細節
-        // （top-k prob、served model…）只有這裡查得到——摘要行只有前 6 列。
-        // 上限 2000 字防淹；回應不含 key，落 log 安全。
-        botLog("[Cloud] \(what) ← \(String(decoding: data.prefix(2000), as: UTF8.self))")
+        botLog("[Cloud] \(what) HTTP \(http.statusCode)，\(data.count) bytes")
         return object
     }
 

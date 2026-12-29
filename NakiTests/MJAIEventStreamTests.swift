@@ -73,6 +73,57 @@ final class MJAIEventStreamTests: XCTestCase {
 
     // MARK: - 1. 引用不得被上一代清掉
 
+    func testSameRoundReconnectDoesNotDropOrDuplicateHistory() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let recorder = GameRecorder(directory: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let start: [String: Any] = ["type": "start_game", "id": 0, "names": ["A", "B", "C", "D"]]
+        let opening: [String: Any] = ["type": "start_kyoku", "kyoku": 1, "honba": 0, "bakaze": "E"]
+        let draw: [String: Any] = ["type": "tsumo", "actor": 0, "pai": "2p"]
+        let prior: [String: Any] = ["type": "end_kyoku"]
+        let current: [String: Any] = ["type": "start_kyoku", "kyoku": 2, "honba": 0, "bakaze": "E"]
+        let last: [String: Any] = ["type": "end_game"]
+        let stream = MJAIEventStream(recorder: recorder)
+        let pre = [start, opening, prior, current, draw]
+        stream.startNewGame()
+        for event in pre { stream.emit(event) }
+        stream.stopConsumer()
+        XCTAssertTrue(stream.canResync())
+        for event in [current, draw] { stream.emit(event) }
+        XCTAssertEqual(stream.eventCount, pre.count, "重送同局開頭不應重複累積")
+        // 同局重新發出的內容可以改變，且後續同牌摸切不能被去重。
+        let changed: [String: Any] = ["type": "tsumo", "actor": 0, "pai": "3p"]
+        let discard: [String: Any] = ["type": "dahai", "actor": 0, "pai": "3p", "tsumogiri": true]
+        for event in [current, changed, discard, changed, last] { stream.emit(event) }
+        XCTAssertEqual(stream.eventCount, 8)
+        let recorded = try GameRecorder.load(XCTUnwrap(recorder.finishGame()))
+        XCTAssertEqual(recorded.compactMap { $0["type"] as? String },
+                       ["start_game", "start_kyoku", "end_kyoku", "start_kyoku", "tsumo", "dahai", "tsumo", "end_game"])
+        XCTAssertEqual(recorded.compactMap { $0["pai"] as? String }, ["3p", "3p", "3p"])
+        XCTAssertEqual(recorded.first?["names"] as? [String], ["Player0", "Player1", "Player2", "Player3"])
+    }
+
+    func testRoundReplacementRespectsWindHandHonbaAndClosedBoundaries() {
+        let opening: [String: Any] = ["type": "start_kyoku", "kyoku": 1, "honba": 0, "bakaze": "E"]
+        let stream = MJAIEventStream()
+        stream.startNewGame()
+        stream.emit(opening)
+        stream.emit(["type": "end_kyoku"])
+        stream.emit(opening)
+        XCTAssertEqual(stream.eventCount, 3)
+        for (field, value): (String, Any) in [("honba", 1), ("kyoku", 2), ("bakaze", "S")] {
+            let old = stream.eventCount
+            var next = opening
+            next[field] = value
+            stream.emit(next)
+            stream.emit(opening)
+            XCTAssertEqual(stream.eventCount, old + 2, field)
+        }
+        stream.startNewGame()
+        stream.emit(opening)
+        XCTAssertEqual(stream.eventCount, 1)
+    }
+
     func testSecondStartConsumerSurvivesFirstConsumerCleanup() async {
         let stream = MJAIEventStream()
         defer { stream.stopConsumer() }
@@ -225,5 +276,62 @@ final class MJAIEventStreamTests: XCTestCase {
 
         await settle()
         XCTAssertFalse(stream.hasActiveConsumer, "endGame 之後不該有殘留的 consumer 引用")
+    }
+}
+
+extension MJAIEventStreamTests {
+    func testRecorderRejectsIncompleteSerializationThenRecoversWithoutLiveKeys() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let recorder = GameRecorder(directory: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let start: [String: Any] = ["type": "start_game", "id": 1, "names": ["a", "b", "c", "d"],
+                                    MJAIEventKey.resumesGame: true, MJAIEventKey.oplistSequence: 42]
+        recorder.startGame()
+        recorder.record(start)
+        recorder.record(["type": "start_kyoku", "bad": Double.nan])
+        recorder.record(["type": "end_game"])
+        XCTAssertNil(recorder.finishGame())
+        XCTAssertTrue(GameRecorder.recordedGames(in: folder).isEmpty)
+        recorder.startGame()
+        recorder.record(start)
+        recorder.record(["type": "end_game"])
+        let recovered = try GameRecorder.load(XCTUnwrap(recorder.finishGame()))
+        XCTAssertEqual(recovered.count, 2)
+        XCTAssertNil(recovered[0][MJAIEventKey.resumesGame])
+        XCTAssertNil(recovered[0][MJAIEventKey.oplistSequence])
+    }
+
+    func testBlockedBoundaryDropsOnlyUnfinishedTailAndOrphanEnd() {
+        let stream = MJAIEventStream()
+        let start: [String: Any] = ["type": "start_kyoku", "kyoku": 1, "honba": 0, "bakaze": "E"]
+        stream.startNewGame()
+        stream.emit(["type": "start_game", "id": 0])
+        stream.emit(start)
+        stream.emit(["type": "end_kyoku"])
+        stream.emit(start)
+        stream.emit(["type": "tsumo", "actor": 0, "pai": "5m"])
+        stream.discardUnfinishedRound()
+        stream.emit(["type": "end_kyoku"])
+        XCTAssertEqual(stream.eventCount, 3)
+    }
+}
+
+extension MJAIEventStreamTests {
+    func testMultipleRecordingsStartedTogetherNeverOverwriteEachOther() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let recorders = (0..<4).map { _ in GameRecorder(directory: folder) }
+        for recorder in recorders { recorder.startGame() }
+        var urls: [URL] = []
+        for (index, recorder) in recorders.enumerated() {
+            recorder.record(["type": "start_game", "id": index])
+            recorder.record(["type": "end_game"])
+            urls.append(try XCTUnwrap(recorder.finishGame()))
+        }
+        XCTAssertEqual(Set(urls).count, 4)
+        XCTAssertEqual(GameRecorder.recordedGames(in: folder).count, 4)
+        for (index, url) in urls.enumerated() {
+            XCTAssertEqual(try GameRecorder.load(url).first?["id"] as? Int, index)
+        }
     }
 }

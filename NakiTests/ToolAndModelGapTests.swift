@@ -15,7 +15,7 @@ import XCTest
 @MainActor
 final class ToolAndModelGapTests: XCTestCase {
 
-    private func context(js: ExecuteJavaScriptAction = .unavailable) -> DefaultNakiMCPContext {
+    private func context(js: ExecuteJavaScriptAction = .init()) -> DefaultNakiMCPContext {
         DefaultNakiMCPContext(dependencies: makeTestDependencies(store: GameStore(), executeJavaScript: js))
     }
 
@@ -100,6 +100,18 @@ final class ToolAndModelGapTests: XCTestCase {
                 XCTFail("id=\(id) 應拒絕")
             } catch {
                 XCTAssertTrue("\(error)".contains("0–255"), "id=\(id)：\(error)")
+            }
+        }
+    }
+
+    func testReplayRunRejectsSeatInByteRangeButOutsideTable() async {
+        for players in [3, 4] {
+            let start: [String: Any] = ["type": "start_game", "id": players, "names": Array(repeating: "P", count: players)]
+            do {
+                _ = try await ReplaySupport.run(events: [start], limit: 1, source: "t")
+                XCTFail("第 \(players) 號座位不在 \(players) 人桌內")
+            } catch {
+                XCTAssertTrue("\(error)".contains("座位範圍"))
             }
         }
     }

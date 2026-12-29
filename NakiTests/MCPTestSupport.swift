@@ -11,7 +11,7 @@ import Foundation
 
 @MainActor
 func makeTestDependencies(store: GameStore,
-                          executeJavaScript: ExecuteJavaScriptAction = .unavailable) -> NakiMCPDependencies {
+                          executeJavaScript: ExecuteJavaScriptAction = .init()) -> NakiMCPDependencies {
     let send: SendActionAction = .unavailable("test_not_wired")
     return NakiMCPDependencies(
         store: store, ui: UIState(), settings: SettingsStore(), executeJavaScript: executeJavaScript, captureScreenshot: .unavailable,

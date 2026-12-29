@@ -94,6 +94,334 @@ final class AutoPlayEngineTests: XCTestCase {
     /// 舊 TOCTOU 測試防「決策後 oplist 換批」；這條防「決策**當下**就是新 oplist 配舊推薦」。
     /// 推論是 async 的：新決策機會（新 snapshot）可能在舊推薦被新推論取代前就到達，
     /// 此時用舊推薦（`.proceed` 唯一看推薦內容的路徑）回應新機會會送出不可逆錯誤動作。
+    func testEachNewOperationCanRepeatTheSameDiscardImmediately() async {
+        let store = LiqiOperationStore()
+        let sender = LiqiActionSender()
+        var attempts = 0
+        sender.sendHandler = { _ in
+            attempts += 1
+            return .failure("no_gateway")
+        }
+        let engine = makeEngine(store: store, sender: sender, recommendations: discardRecommendation, maxAttempts: 1)
+        let now = Date()
+        for i in 0...2 {
+            if i == 2 { engine.roundDidBegin() }
+            discardSnapshot(store)
+            _ = await engine.runCycle(now: now)
+        }
+        XCTAssertEqual(attempts, 3)
+    }
+
+    func testWaitingActionYieldsToNewOfferOnWake() async throws {
+        let controlStore = LiqiOperationStore()
+        let controlSender = LiqiActionSender()
+        var controlArrival: TimeInterval?
+        controlSender.sendHandler = { _ in
+            controlArrival = ProcessInfo.processInfo.systemUptime
+            return .failure("isolated_control")
+        }
+        let control = makeEngine(store: controlStore, sender: controlSender, maxAttempts: 1, poll: 2)
+        control.start()
+        defer { control.stop() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let controlStart = ProcessInfo.processInfo.systemUptime
+        tsumoSnapshot(controlStore)
+        control.wake()
+        while controlArrival == nil && ProcessInfo.processInfo.systemUptime - controlStart < 2.5 {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let latency = try XCTUnwrap(controlArrival) - controlStart
+        XCTAssertLessThan(latency, 0.45)
+        control.stop()
+        for trigger in ["sequence", "mode", "round", "manual", "silent"] {
+            let store = LiqiOperationStore()
+            let sender = LiqiActionSender()
+            var sends: [TimeInterval] = []
+            var targets: [UInt64] = []
+            var actions: [Bool] = []
+            var t = timing(maxAttempts: 1, poll: 2)
+            t.actionDelay = { _, _, _ in 0.8 }
+            sender.sendHandler = { wire in
+                let bytes = [UInt8](Data(base64Encoded: wire) ?? Data())
+                actions.append(bytes.suffix(LiqiRequestBuilder.tsumo().payload.count).elementsEqual(LiqiRequestBuilder.tsumo().payload))
+                sends.append(ProcessInfo.processInfo.systemUptime)
+                targets.append(store.pending?.sequence ?? 0)
+                return .failure("isolated_test")
+            }
+            let recs = discardRecommendation
+            let initial = discardSnapshot(store)
+            let engine = AutoPlayEngine(store: store, sender: sender, timing: t, context: {
+                let recommendations = store.pending?.sequence == initial.sequence ? recs : []
+                return .init(mode: .auto, recommendations: recommendations, seat: 0,
+                             recommendationsOplistSequence: store.pending?.sequence)
+            })
+            defer { engine.stop() }
+            engine.start()
+            let timeout = ProcessInfo.processInfo.systemUptime + 2
+            while engine.state == .idle && ProcessInfo.processInfo.systemUptime < timeout {
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            guard case .waiting(_, let seconds) = engine.state else { return XCTFail("延遲未開始") }
+            XCTAssertEqual(seconds, 0.8, accuracy: 0.001)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            let next = tsumoSnapshot(store)
+            let changed = ProcessInfo.processInfo.systemUptime
+            switch trigger {
+            case "mode": engine.modeDidChange()
+            case "round": engine.roundDidEnd(); engine.roundDidBegin(); engine.wake()
+            case "manual": engine.requestManualTrigger(delay: 0)
+            case "silent": break
+            default: engine.recommendationsDidChange()
+            }
+            while sends.isEmpty && ProcessInfo.processInfo.systemUptime - changed < 2 {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            let elapsed = try XCTUnwrap(sends.first) - changed
+            engine.stop()
+            XCTAssertEqual(targets.first, next.sequence)
+            XCTAssertEqual(actions.first, true)
+            XCTAssertLessThan(elapsed, 0.45, "\(trigger) 舊決策等待不能拖住無延遲的和牌")
+        }
+    }
+
+    private func waitForDelayCondition(_ condition: () -> Bool) async throws {
+        let end = ProcessInfo.processInfo.systemUptime + 0.6
+        while !condition() && ProcessInfo.processInfo.systemUptime < end {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertTrue(condition(), "未及時進入預期狀態")
+    }
+
+    func testExpiryHandlesRegistrationRaceAndUnregistersTimers() async {
+        let store = LiqiOperationStore()
+        let old = discardSnapshot(store)
+        let current = discardSnapshot(store)
+        let late = Task { _ = try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        let active = Task { _ = try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        let done = Task { _ = try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        store.registerDelay(late, for: old.sequence)
+        store.registerDelay(active, for: current.sequence)
+        store.registerDelay(done, for: current.sequence)
+        store.removeDelay(done)
+        XCTAssertTrue(late.isCancelled)
+        store.markHandled(old.sequence)
+        XCTAssertFalse(active.isCancelled)
+        store.markHandled(current.sequence)
+        XCTAssertTrue(active.isCancelled)
+        XCTAssertFalse(done.isCancelled)
+        late.cancel()
+        active.cancel()
+        done.cancel()
+        await late.value
+        await active.value
+        await done.value
+    }
+
+    func testManualReplacesSameOfferDelayButRecommendationWakeDoesNot() async throws {
+        let store = LiqiOperationStore()
+        let old = discardSnapshot(store)
+        let current = discardSnapshot(store)
+        let sender = LiqiActionSender()
+        var sends = 0
+        sender.sendHandler = { _ in sends += 1; return self.ok() }
+        var t = timing(maxAttempts: 1, poll: 5)
+        t.actionDelay = { _, _, _ in 2 }
+        let engine = AutoPlayEngine(store: store, sender: sender, timing: t, context: {
+            .init(mode: .auto, recommendations: self.discardRecommendation, seat: 0,
+                  recommendationsOplistSequence: current.sequence)
+        })
+        defer { engine.stop() }
+        engine.start()
+        try await waitForDelayCondition { engine.state != .idle }
+        let original = engine.state
+        store.markHandled(old.sequence)
+        engine.recommendationsDidChange()
+        try await Task.sleep(nanoseconds: 40_000_000)
+        XCTAssertEqual(engine.state, original)
+        XCTAssertEqual(sends, 0)
+        engine.requestManualTrigger(delay: 0.1)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(sends, 0, "手動觸發的指定延遲也要保留")
+        try await waitForDelayCondition { sends > 0 }
+        XCTAssertEqual(sends, 1)
+        XCTAssertNil(store.pending)
+    }
+
+    func testModeRoundAndHandledCancelDelayWithoutReplacement() async throws {
+        for change in ["mode", "round", "handled", "clear", "stop"] {
+            let store = LiqiOperationStore()
+            let current = discardSnapshot(store)
+            let sender = LiqiActionSender()
+            var sends = 0
+            sender.sendHandler = { _ in sends += 1; return self.ok() }
+            var t = timing(maxAttempts: 1, poll: 4)
+            t.actionDelay = { _, _, _ in 1.5 }
+            let engine = AutoPlayEngine(store: store, sender: sender, timing: t, context: {
+                .init(mode: .auto, recommendations: self.discardRecommendation, seat: 0,
+                      recommendationsOplistSequence: current.sequence)
+            })
+            let run = Task { await engine.runCycle() }
+            defer { run.cancel(); engine.stop() }
+            try await waitForDelayCondition { engine.state != .idle }
+            switch change {
+            case "mode": engine.modeDidChange(wakeImmediately: false)
+            case "round": engine.roundDidBegin()
+            case "handled": store.markCurrentHandled()
+            case "clear": store.clear()
+            default: engine.stop()
+            }
+            let start = ProcessInfo.processInfo.systemUptime
+            let result = await run.value
+            let expired = change == "handled" || change == "clear"
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 0.65, change)
+            XCTAssertEqual(result.outcome, .notSent(reason: expired ? "stale_oplist" : "cancelled"), change)
+            XCTAssertEqual(sends, 0, change)
+            XCTAssertEqual(engine.state, .idle)
+            XCTAssertEqual(store.pending == nil, expired)
+        }
+    }
+
+    func testRetryDelayYieldsToReplacementWithoutReplayingOldAction() async throws {
+        for pass in [false, true] {
+            let store = LiqiOperationStore()
+            let sender = LiqiActionSender()
+            let original = pass
+                ? store.record(seat: 0, operations: [.init(type: .pon)], source: "ActionDiscardTile")
+                : discardSnapshot(store)
+            var sends = 0
+            sender.sendHandler = { _ in sends += 1; return .failure("transient_failure") }
+            var t = timing(maxAttempts: 2, poll: 5)
+            t.retry = 1.5
+            t.passRetry = 1.5
+            let engine = AutoPlayEngine(store: store, sender: sender, timing: t, context: {
+                .init(mode: .auto, recommendations: pass ? [] : self.discardRecommendation, seat: 0,
+                      recommendationsOplistSequence: original.sequence)
+            })
+            let run = Task { await engine.runCycle(now: original.capturedAt.addingTimeInterval(30)) }
+            defer { run.cancel(); engine.stop() }
+            try await waitForDelayCondition { sends == 1 }
+            try await Task.sleep(nanoseconds: 30_000_000)
+            let next = tsumoSnapshot(store)
+            let changed = ProcessInfo.processInfo.systemUptime
+            let result = await run.value
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - changed, 0.65)
+            XCTAssertEqual(result.outcome, pass ? .passSuperseded : .notSent(reason: "stale_oplist"))
+            XCTAssertEqual(sends, 1)
+            XCTAssertEqual(store.pending?.sequence, next.sequence)
+        }
+    }
+
+    func testTimeoutPassRechecksSeatModeAndDecisionOnEveryAttempt() async {
+        for change in ["other", "mode", "seat", "sanma", "recommendation", "sequence"] {
+            let store = LiqiOperationStore()
+            let op = store.record(seat: change == "other" ? 1 : 0,
+                                  operations: [.init(type: .pon)], source: "ActionDiscardTile")
+            var context = AutoPlayEngine.Context()
+            let sender = LiqiActionSender()
+            var attempts = 0
+            sender.sendHandler = { _ in
+                attempts += 1
+                switch change {
+                case "mode": context.mode = .off
+                case "seat": context.seat = 2
+                case "sanma": context.isSanma = true
+                case "recommendation": context.recommendations = self.discardRecommendation
+                case "sequence": self.discardSnapshot(store)
+                default: break
+                }
+                return .failure("temporary")
+            }
+            let engine = AutoPlayEngine(store: store, sender: sender, timing: timing(), context: { context })
+            let run = await engine.runCycle(now: op.capturedAt.addingTimeInterval(30))
+            XCTAssertEqual(run.outcome, .passSuperseded, change)
+            XCTAssertEqual(attempts, change == "other" ? 0 : 1, change)
+            XCTAssertNotNil(store.pending)
+        }
+    }
+
+    func testSelfPromptFallbackFromMappedRecommendations() async throws {
+        for primary in [true, false] {
+            let store = LiqiOperationStore()
+            let offer = store.record(seat: 0, operations: [.init(type: .ankan, combination: ["7p|7p|7p|7p"])],
+                                     contextTile: "7p", source: "ActionDealTile")
+            let rows = try XCTUnwrap(CloudDecisionMapper.recommendations(
+                reaction: ["type": "ankan", "consumed": ["3m", "3m", "3m", "3m"]],
+                candidates: [.init(action: "kan", prob: 0.7), .init(action: "dahai:7p", prob: 0.3)],
+                reachDiscard: nil))
+            XCTAssertEqual(rows.count, 2)
+            let sender = LiqiActionSender()
+            var packets: [Data] = []
+            sender.sendHandler = { wire in
+                if let data = Data(base64Encoded: wire) { packets.append(data) }
+                return self.ok()
+            }
+            let engine = makeEngine(store: store, sender: sender,
+                                    recommendations: primary ? Array(rows.suffix(1)) : rows, maxAttempts: 1)
+            let run = await engine.runCycle(now: offer.capturedAt.addingTimeInterval(30))
+            XCTAssertEqual(run.outcome, .sent(action: .none, tile: "", attempts: 1))
+            XCTAssertEqual(sender.lastResult?.method, ".lq.FastTest.inputOperation")
+            XCTAssertTrue(packets.allSatisfy { Array($0.suffix(2)) == [0x20, 1] })
+            XCTAssertEqual(packets.count, 1)
+            XCTAssertNil(store.pending)
+        }
+    }
+
+    func testFallbackDeclineRequiresSameBatchAndPureSelfPrompt() {
+        let store = LiqiOperationStore()
+        let kan = LiqiOperation(type: .ankan, combination: ["7p|7p|7p|7p"])
+        let offer = store.record(seat: 0, operations: [kan], contextTile: "7p", source: "ActionDealTile")
+        let wrong = Recommendation(tile: "kan", probability: 0.7, actionType: .kan, kanKind: .ankan,
+                                   consumed: Array(repeating: "3m", count: 4))
+        let discard = Recommendation(tile: "7p", probability: 0.3, actionType: .discard)
+        func resolve(_ op: LiqiOperationSnapshot, _ seq: UInt64?, _ mode: AutoPlayMode) -> AutoPlayDecision {
+            AutoPlayDecisionResolver.resolve(snapshot: op, recommendations: [wrong, discard], mode: mode,
+                                             seat: 0, isSanma: false, recommendationsOplistSequence: seq)
+        }
+        XCTAssertEqual(resolve(offer, offer.sequence, .recommend), .surfaceOnly(action: .none, tile: ""))
+        XCTAssertEqual(resolve(offer, offer.sequence, .off), .none(reason: "mode_off"))
+        XCTAssertEqual(resolve(offer, offer.sequence + 1, .auto), .none(reason: "recommendations_stale"))
+        if case .none = resolve(offer, nil, .auto) {} else { XCTFail("無批號不可用次選") }
+        let mixed = store.record(seat: 0, operations: [kan, .init(rawType: 99)], source: "ActionDealTile")
+        if case .none = resolve(mixed, mixed.sequence, .auto) {} else { XCTFail("未知提示不可取消") }
+        let choice = store.record(seat: 0, operations: [kan, .init(type: .discard)], source: "ActionDealTile")
+        XCTAssertEqual(resolve(choice, choice.sequence, .auto), .send(action: .discard, tile: "7p"))
+    }
+
+    func testOptionalSelfPromptCancelsOnSelfChannelWhenDeclined() async throws {
+        let pass = [Recommendation(tile: "none", probability: 1, actionType: .none)]
+        for type in [LiqiOperationType.ankan, .babei] {
+            for choices in [discardRecommendation, pass, []] {
+                let store = LiqiOperationStore()
+                let op = store.record(seat: 0, operations: [.init(type: type)], source: "ActionDealTile")
+                let sender = LiqiActionSender()
+                var payload: Data?
+                sender.sendHandler = { payload = Data(base64Encoded: $0); return self.ok() }
+                let engine = makeEngine(store: store, sender: sender, recommendations: choices,
+                                        isSanma: type == .babei, sanmaCapableDecision: type == .babei)
+                let result = await engine.runCycle(now: op.capturedAt.addingTimeInterval(30))
+                if choices.isEmpty {
+                    XCTAssertEqual(result.outcome, .passed(attempts: 1, handled: true))
+                } else {
+                    XCTAssertEqual(result.outcome, .sent(action: .none, tile: "", attempts: 1))
+                }
+                XCTAssertEqual(sender.lastResult?.method, ".lq.FastTest.inputOperation")
+                let bytes = try XCTUnwrap(payload)
+                XCTAssertEqual(Array(bytes.suffix(2)), [0x20, 1])
+                XCTAssertNil(store.pending)
+            }
+        }
+    }
+
+    func testSelfCancelNeverAppliesToUnknownOrMixedPrompts() {
+        for ops in [[UInt32(4), 1], [4, 7], [4, 8], [11, 9], [4, 6], [4, 99], []] {
+            let op = LiqiOperationStore().record(seat: 0, operations: ops.map { .init(rawType: $0) },
+                                                 source: "ActionDealTile")
+            XCTAssertFalse(op.canDecline)
+        }
+        let op = LiqiOperationStore().record(seat: 0, operations: [.init(type: .ankan)], source: "ActionDiscardTile")
+        XCTAssertFalse(op.canDecline)
+    }
+
     func testProceedRejectsRecommendationFromADifferentOplist() async {
         let store = LiqiOperationStore()
         discardSnapshot(store)                    // 先墊一批，讓下一批 sequence >= 1
@@ -518,6 +846,26 @@ final class AutoPlayEngineTests: XCTestCase {
         XCTAssertEqual(stalls.last?.sinceSequence, store.pending?.sequence)
     }
 
+    func testStallTicksAndWarningDoNotFollowTheNextDecisionIntoItsGracePeriod() async {
+        let store = LiqiOperationStore()
+        var alerts: [AutoPlayStall?] = []
+        let engine = AutoPlayEngine(store: store, sender: LiqiActionSender(), timing: timing(),
+                                    context: { .init(mode: .auto) },
+                                    onStallChanged: { alerts.append($0) })
+        let late = Date().addingTimeInterval(30)
+        for _ in 0..<5 {
+            discardSnapshot(store)
+            _ = await engine.runCycle(now: late)
+        }
+        XCTAssertTrue(alerts.isEmpty)
+        for _ in 0..<3 { _ = await engine.runCycle(now: late) }
+        XCTAssertEqual(alerts.last??.sinceSequence, store.pending?.sequence)
+        let new = discardSnapshot(store)
+        _ = await engine.runCycle(now: new.capturedAt)
+        XCTAssertEqual(alerts.count, 2)
+        XCTAssertNil(alerts.last ?? nil)
+    }
+
     /// 沒有決策機會時不算停滯——那多半只是還沒輪到自己，一直亮警告會變成雜訊。
     @MainActor
     func testNoStallWhenThereIsNoPendingOplist() async {
@@ -655,7 +1003,7 @@ final class AutoPlayEngineTests: XCTestCase {
                                        recommendationsOplistSequence: store.pending?.sequence)
             })
 
-        _ = await engine.runCycle()
+        _ = await engine.runCycle(now: store.pending?.capturedAt)
 
         XCTAssertEqual(box.deadline, 25, accuracy: 1e-9, "timeFixed 5000ms + timeAdd 20000ms = 25 秒")
     }
@@ -1248,5 +1596,96 @@ final class AutoPlayEngineSourceTests: XCTestCase {
             hits.isEmpty,
             "閘門 → resolver → executor 的順序只准存在於 `AutoPlayEngine`；實際: "
                 + hits.joined(separator: ", "))
+    }
+}
+
+extension AutoPlayEngineTests {
+    func testMissingGameAndMissingAllSocketsBothBackOffForEveryAction() async throws {
+        for reason in ["no_open_majsoul_connection", "no_game_gateway_connection"] {
+            for path in ["discard","pass","hora"] {
+                let store = LiqiOperationStore()
+                let sender = LiqiActionSender()
+                var calls = 0, alerts: [String] = []
+                sender.sendHandler = { _ in
+                    calls += 1
+                    return NakiWebSocketScript.sendResult(from: "{\"success\":false,\"reason\":\"\(reason)\"}")
+                }
+                if path == "discard" { discardSnapshot(store) }
+                if path == "pass" { ponSnapshot(store) }
+                if path == "hora" { tsumoSnapshot(store) }
+                let offer = try XCTUnwrap(store.pending)
+                let clock = offer.capturedAt.addingTimeInterval(10)
+                var cfg = AutoPlayEngine.Timing.live
+                cfg.actionDelay = { _,_,_ in 0 }
+                cfg.horaRetry = 0; cfg.passRetry = 0; cfg.retry = 0; cfg.clock = { clock }
+                let rows = path == "discard" ? discardRecommendation : []
+                let engine = AutoPlayEngine(store: store, sender: sender, timing: cfg, context: {
+                    .init(mode: .auto, recommendations: rows, seat: 0, recommendationsOplistSequence: offer.sequence)
+                }, onStallChanged: { if let value = $0 { alerts.append(value.reason) } })
+                _ = await engine.runCycle()
+                let first = calls
+                let alerted = !alerts.isEmpty
+                let result = try XCTUnwrap(sender.lastResult)
+                XCTAssertEqual(result.detail, reason)
+                XCTAssertTrue(result.isOffline)
+                XCTAssertEqual(first, path == "hora" ? 15 : 1)
+                XCTAssertTrue(alerted)
+                XCTAssertEqual(store.pending?.sequence, offer.sequence)
+                _ = await engine.runCycle()
+                XCTAssertEqual(calls - first, 0)
+                sender.sendHandler = { _ in calls += 1; return .failure(reason) }
+                let new = tsumoSnapshot(store)
+                XCTAssertNotEqual(new.sequence, offer.sequence)
+                let was = calls
+                _ = await engine.runCycle()
+                XCTAssertEqual(calls - was, 15)
+                engine.stop()
+            }
+        }
+    }
+    func testDelayBudgetExcludesElapsedInferenceAndDistinguishesUnknownFromExpired() async throws {
+        struct Generator: RandomNumberGenerator {
+            var value: UInt64 = 3649
+            mutating func next() -> UInt64 {
+                value ^= value << 13; value ^= value >> 7; value ^= value << 17
+                return value
+            }
+        }
+        for (fixed,extra,elapsed) in [(5000,0,-1.0),(5000,0,0.0),(5000,0,3.8),(5000,2000,3.8),(5000,0,5.1),(0,0,1.0)] {
+            let store = LiqiOperationStore()
+            let snap = store.record(seat: 0, operations: [.init(type: .discard), .init(type: .riichi, combination: ["1m"])],
+                                    timeAdd: UInt32(extra), timeFixed: UInt32(fixed), contextTile: "1m", source: "ActionDealTile")
+            let sender = LiqiActionSender()
+            var deadlines: [Double] = []
+            var cfg = timing(maxAttempts: 1)
+            cfg.clock = { snap.capturedAt.addingTimeInterval(elapsed) }
+            cfg.actionDelay = { action, _, deadline in
+                XCTAssertEqual(action, .riichi)
+                deadlines.append(deadline)
+                return 0
+            }
+            sender.sendHandler = { _ in self.ok() }
+            let rows = [Recommendation(tile: "1m", probability: 1, actionType: .riichi),
+                        Recommendation(tile: "1m", probability: 0.9, actionType: .discard)]
+            let engine = AutoPlayEngine(store: store, sender: sender, timing: cfg, context: {
+                .init(mode: .auto, recommendations: rows, seat: 0, recommendationsOplistSequence: snap.sequence)
+            })
+            _ = await engine.runCycle()
+            if fixed > 0 && elapsed >= Double(fixed + extra) / 1000 {
+                XCTAssertTrue(deadlines.isEmpty, "過期的明確時限不可當作未知，不能抽樣")
+                XCTAssertNil(store.pending)
+                continue
+            }
+            XCTAssertEqual(deadlines.count, 1)
+            let budget = try XCTUnwrap(deadlines.first)
+            let total = Double(fixed + extra) / 1000.0
+            XCTAssertEqual(budget, max(0, total - max(0, elapsed)), accuracy: 0.001)
+            var g = Generator()
+            let samples = (0..<512).map { _ in
+                ActionDelayModel.delay(for: .riichi, tile: "1m", deadline: budget, using: &g)
+            }
+            let tooLong = samples.filter { $0 + elapsed > total && total > 0 }.count
+            XCTAssertEqual(tooLong, 0)
+        }
     }
 }

@@ -2581,6 +2581,35 @@
         }
       }
     },
+    "目前的金鑰無法使用這個模型。請從清單選擇，或清空欄位使用預設模型。": {
+      "comment": "設定頁模型清單與目前金鑰不符時的提示",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This key cannot use the selected model. Choose one from the list or clear the field to use the default."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のキーではこのモデルを使用できません。一覧から選ぶか、欄を空にして既定のモデルを使用してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 키로는 이 모델을 사용할 수 없습니다. 목록에서 선택하거나 필드를 비워 기본 모델을 사용하세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前密钥无法使用此模型。请从列表中选择，或清空字段使用默认模型。"
+          }
+        }
+      }
+    },
     "不可用": {
       "comment": "無障礙值",
       "localizations": {
@@ -4674,31 +4703,60 @@
         }
       }
     },
-    "啟用後改設定即時套用（熱重載）。": {
+    "此插件的啟用、更新和設定變更會在下次重新載入遊戲頁面時生效。停用立即生效，送出守衛會保留到重載。": {
       "comment": "插件詳情提示",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "After the plugin is enabled, setting changes apply immediately (hot reload)."
+            "value": "Enabling this plugin, updating it or changing its settings takes effect on the next game page reload. Disabling is immediate. The send guard stays active until reload."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "有効にすると、設定の変更が即座に反映されます（ホットリロード）。"
+            "value": "このプラグインの有効化、更新、設定変更はゲームページの再読み込み後に反映されます。無効化は即時ですが、送信ガードは再読み込みまで残ります。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "사용하면 설정을 바꾸는 즉시 적용됩니다(핫 리로드)."
+            "value": "이 플러그인의 활성화, 업데이트 및 설정 변경은 다음 게임 페이지 새로고침 시 적용됩니다. 비활성화는 즉시 적용되며 전송 보호는 새로고침까지 유지됩니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启用后修改设置会立即生效（热重载）。"
+            "value": "此插件的启用、更新和设置更改将在下次重新加载游戏页面时生效。停用立即生效，发送保护将保留到重新加载。"
+          }
+        }
+      }
+    },
+    "一般插件可立即套用變更。若此頁仍有舊版插件的送出守衛，請重新載入遊戲頁面。": {
+      "comment": "插件詳情提示",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changes usually take effect immediately. Reload the game page if a previous version’s send guard is still active."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通常、変更はすぐに反映されます。旧バージョンの送信ガードが残っている場合は、ゲームページを再読み込みしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경 사항은 보통 바로 적용됩니다. 이전 버전의 전송 보호 기능이 남아 있으면 게임 페이지를 새로고침하세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一般插件的更改可立即生效。如果当前页面仍保留旧版插件的发送保护，请重新加载游戏页面。"
           }
         }
       }
@@ -5455,31 +5513,31 @@
         }
       }
     },
-    "已引入 %lld/%lld 個插件。在上面清單啟用（熱插拔，免重載）。": {
-      "comment": "匯入完成訊息（L10n.text）；兩數為成功／總數",
+    "已引入 %lld/%lld 個插件。可在清單中啟用。": {
+      "comment": "插件詳情提示",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Imported %1$lld/%2$lld plugin(s). Enable them in the list above (hot-swap, no reload needed)."
+            "value": "Imported %lld/%lld plugins. Enable them in the list."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%2$lld 個中 %1$lld 個のプラグインを取り込みました。上の一覧で有効にしてください（ホットスワップ、再読み込み不要）。"
+            "value": "%lld/%lld 個のプラグインを読み込みました。一覧から有効にできます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "플러그인 %2$lld개 중 %1$lld개를 가져왔습니다. 위 목록에서 사용으로 바꾸세요(핫스왑, 새로고침 불필요)."
+            "value": "플러그인 %lld/%lld개를 가져왔습니다. 목록에서 활성화할 수 있습니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已引入 %1$lld/%2$lld 个插件。在上面的列表中启用（热插拔，无需重载）。"
+            "value": "已导入 %lld/%lld 个插件。可在列表中启用。"
           }
         }
       }
@@ -6729,31 +6787,31 @@
         }
       }
     },
-    "更新了 %lld/%lld 個插件（已啟用的會熱重載）。": {
-      "comment": "更新完成訊息（L10n.text）；兩數為成功／總數",
+    "更新了 %lld/%lld 個插件。": {
+      "comment": "插件詳情提示",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Updated %1$lld/%2$lld plugin(s) (enabled ones are hot-reloaded)."
+            "value": "Updated %lld/%lld plugins."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%2$lld 個中 %1$lld 個のプラグインを更新しました（有効なものはホットリロードされます）。"
+            "value": "%lld/%lld 個のプラグインを更新しました。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "플러그인 %2$lld개 중 %1$lld개를 업데이트했습니다(사용 중인 것은 핫 리로드됩니다)."
+            "value": "플러그인 %lld/%lld개를 업데이트했습니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已更新 %1$lld/%2$lld 个插件（已启用的会热重载）。"
+            "value": "更新了 %lld/%lld 个插件。"
           }
         }
       }
@@ -6903,31 +6961,31 @@
         }
       }
     },
-    "有 %lld 個插件可更新——確認後才會安裝並熱重載：": {
-      "comment": "更新預覽標題；%lld 為數量",
+    "有 %lld 個插件可更新，請確認要安裝的版本。": {
+      "comment": "插件詳情提示",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld plugin(s) can be updated — they are installed and hot-reloaded only after you confirm:"
+            "value": "Updates are available for %lld plugins. Confirm which versions to install."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld 個のプラグインを更新できます——確認後にインストールしてホットリロードします:"
+            "value": "%lld 個のプラグインに更新があります。インストールするバージョンを確認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "플러그인 %lld개를 업데이트할 수 있습니다——확인 후에야 설치하고 핫 리로드합니다:"
+            "value": "플러그인 %lld개에 업데이트가 있습니다. 설치할 버전을 확인하세요."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "有 %lld 个插件可更新——确认后才会安装并热重载："
+            "value": "有 %lld 个插件可更新，请确认要安装的版本。"
           }
         }
       }
@@ -9944,31 +10002,31 @@
         }
       }
     },
-    "重新注入已啟用插件並檢查": {
-      "comment": "診斷按鈕",
+    "重新注入支援熱重載的插件並檢查": {
+      "comment": "插件詳情提示",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Re-inject Enabled Plugins and Check"
+            "value": "Reinject and check plugins that support hot reload"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "有効なプラグインを再注入して確認"
+            "value": "ホットリロード対応のプラグインを再注入して確認"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "사용 중인 플러그인을 다시 주입하고 확인"
+            "value": "핫 리로드를 지원하는 플러그인 다시 삽입 및 확인"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新注入已启用插件并检查"
+            "value": "重新注入支持热重载的插件并检查"
           }
         }
       }

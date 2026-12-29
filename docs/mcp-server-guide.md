@@ -104,7 +104,7 @@ Repo agent 應先讀 `.claude/skills/naki-mcp-proxy/SKILL.md`，讓 proxy 先做
 | `game_hand` | 手牌與推薦 |
 | `game_ops` | 可用操作 |
 | `game_discard` | 以牌字串 discard |
-| `game_action` | 送一般 action；`hora` 只在 `game_ops` 有自摸／榮和授權時送出，否則回錯誤 |
+| `game_action` | 依 `game_ops.pending` 送動作。`hora` 依當次機會選自摸或榮和 |
 | `game_action_verify` | 送 action 並等 RESPONSE／snapshot 前進 |
 | `game_confirm_new_round` | 送 `.lq.FastTest.confirmNewRound`，確認局間結算並進下一局（走 game-gateway）。會改變對局狀態；自動模式下引擎會自己送，本工具供手動除錯 |
 | `game_vote_game_end` | 送 `.lq.FastTest.voteGameEnd`，投票提前結束對局（`yes` 預設 true）。破壞性操作，不接進任何自動路徑 |
@@ -267,7 +267,10 @@ return JSON.stringify({
 - 整數參數超出目標型別範圍（例如 `UInt32`）回參數錯誤；負數夾成 0。
 - `outputSchema` 只宣告程式碼保證的欄位，其餘 `additionalProperties: true`——它是契約，不是完整欄位清單。
 - `game_state`／`game_hand`／`game_ops` 讀 Naki 的 Swift protocol state，不是 server 完整查詢。
-- `game_action_verify` 比單純 send 更好，但仍應針對終局動作確認 `ActionHule`。
+- `game_state` 的 `bot.canKita` 表示三麻自家目前是否有拔北選項。操作權可能隨下一個事件改變。
+- `game_action`、`game_discard`、`game_action_verify`、`bot_chi` 和 `bot_pon` 都要求 `game_ops.pending` 有對應動作，並和自動出牌共用這批操作的送出資格。指定吃碰槓的 `index` 時只驗該筆。查不到待處理的操作回 `reason=no_oplist`，動作或組合不符回 `operation_not_offered`，忙碌或已換批回 `operation_busy_or_superseded`。遇到這些結果要重讀 `game_ops`。收到對應的成功回覆才會消耗原批次。
+- `game_action_verify` 的 `serverAccepted` 來自對應回覆，`opsAdvanced` 表示操作表已換批或清空。回覆明確拒絕或錯誤欄位損壞，會回 `verified=false` 及 `verifyReason=server_not_accepted`，即使剛好換批也一樣。只有沒收到回覆時才用 `opsAdvanced` 推定是否生效。即使 `timeout=0` 仍讀一次當前批次。本機把當批標為已受理不會令 `opsAdvanced` 變真。終局還要核對和牌者及和牌方式。
+- `clear_logs` 立即清空記憶體中的查詢結果，磁碟日誌另由寫入佇列處理。錄影會保留離線還原需要的快照欄位，移除連線識別訊號與即時操作序號。
 - Legacy iOS 17–25 與主路徑共用同一個 resolver 和 executor，但 Legacy 不自動送出（`supportsAutoPlay == false`），MCP 的動作類工具回 `legacy_path_action_send_disabled`；MCP sender 與自動模式仍不可混為一談。
 - 三麻本地 AI 是 `AkagiSanmaBot`（Akagi v3 三麻 BC 權重，模仿天鳳人類，不是 Mortal 等級；2026-10-09 三局 live 已驗），雲端啟用時雲端優先。
 - 完整 current facts 見 [majsoul-unity-protocol.md](majsoul-unity-protocol.md)。

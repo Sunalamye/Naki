@@ -55,6 +55,7 @@ enum AutoPassDispatcher {
         store: LiqiOperationStore,
         policy: RetryPolicy = .default,
         isCurrent: () -> Bool = { true },
+        wait: (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
         log: (String) -> Void = { _ in },
         send: () async -> LiqiSendResult
     ) async -> AutoPassOutcome {
@@ -71,13 +72,15 @@ enum AutoPassDispatcher {
                 return .superseded
             }
 
+            guard let attempt = store.beginAttempt(sequence) else { return .superseded }
             attempts += 1
             let result = await send()
+            // 成功回覆只消化原批。等待期間切模式不能把已被受理的過變成可再送。
+            guard store.finishAttempt(attempt, accepted: result.success) else { return .superseded }
+            guard result.success || isCurrent() else { return .superseded }
             log(result.logLine)
 
             if result.success {
-                // 只有這裡才消化 oplist。
-                store.markHandled(sequence)
                 return .handled(attempts: attempts)
             }
 
@@ -86,7 +89,7 @@ enum AutoPassDispatcher {
             guard attempts < policy.maxAttempts else { break }
             log("⚠️ 過送出失敗, 重試 \(attempts + 1)/\(policy.maxAttempts)")
             if policy.delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(policy.delay * 1_000_000_000))
+                await wait(policy.delay)
             }
         }
 

@@ -31,20 +31,33 @@ import Foundation
 nonisolated final class SerialEventIntake {
 
     /// 事件投遞口。`AsyncStream.Continuation` 本身是 Sendable，可從任何執行緒呼叫。
-    private let continuation: AsyncStream<[String: Any]>.Continuation
+    private enum Input {
+        case event([String: Any])
+        case connection(Bool)
+        case transition(@MainActor @Sendable () -> Void)
+    }
+
+    private let continuation: AsyncStream<Input>.Continuation
 
     /// 唯一的 consumer。持有它是為了在釋放時取消，避免測試／重建 coordinator 後留下孤兒 task。
     private let consumer: Task<Void, Never>
 
     /// - Parameter handler: 逐則事件的處理器，在 MainActor 上依序執行；
     ///   一則完全處理完（含內部 await）才會取下一則。
-    init(handler: @escaping @MainActor ([String: Any]) async -> Void) {
-        let (stream, continuation) = AsyncStream<[String: Any]>.makeStream(
+    init(connectionChanged: @escaping @MainActor (Bool) async -> Void = { _ in },
+         handler: @escaping @MainActor ([String: Any]) async -> Void) {
+        let (stream, continuation) = AsyncStream<Input>.makeStream(
             bufferingPolicy: .unbounded)
         self.continuation = continuation
         self.consumer = Task { @MainActor in
-            for await event in stream {
-                await handler(event)
+            for await input in stream {
+                // finish 仍會排空緩衝。頁面已被替換時，舊訊息連第一個都不能執行。
+                guard !Task.isCancelled else { break }
+                switch input {
+                case .event(let event): await handler(event)
+                case .connection(let connected): await connectionChanged(connected)
+                case .transition(let apply): apply()
+                }
             }
         }
     }
@@ -56,7 +69,16 @@ nonisolated final class SerialEventIntake {
 
     /// 投遞一則事件（不阻塞呼叫端；順序即處理順序）
     func yield(_ event: [String: Any]) {
-        continuation.yield(event)
+        continuation.yield(.event(event))
+    }
+
+    /// 依 FIFO 在先前事件完成後切換狀態。這種邊界沒有可錄下的 MJAI 事件。
+    func afterPendingEvents(_ apply: @escaping @MainActor @Sendable () -> Void) {
+        continuation.yield(.transition(apply))
+    }
+
+    func connectionChanged(_ connected: Bool) {
+        continuation.yield(.connection(connected))
     }
 
 }

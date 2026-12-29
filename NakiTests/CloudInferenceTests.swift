@@ -110,6 +110,27 @@ final class KyokuStreamAccumulatorTests: XCTestCase {
         XCTAssertTrue(accumulator.hasUploadableWindow)
     }
 
+    func testTerminalOrOversizedRoundCannotBeUploadedAgainUntilNextOpening() {
+        var accumulator = KyokuStreamAccumulator()
+        accumulator.accumulate(startGame())
+        accumulator.accumulate(startKyoku(kyoku: 1))
+        let event: [String: Any] = ["type": "tsumo", "actor": 1, "pai": "?"]
+        for _ in 2..<512 { accumulator.accumulate(event) }
+        XCTAssertTrue(accumulator.hasUploadableWindow)
+        accumulator.accumulate(event)
+        XCTAssertFalse(accumulator.hasUploadableWindow)
+        XCTAssertEqual(accumulator.events.count, 1)
+        for terminal in ["end_kyoku", "hora", "ryukyoku", "end_game"] {
+            accumulator.accumulate(startKyoku(kyoku: 2))
+            XCTAssertTrue(accumulator.hasUploadableWindow)
+            accumulator.accumulate(["type": terminal])
+            accumulator.accumulate(event)
+            XCTAssertFalse(accumulator.hasUploadableWindow)
+        }
+        accumulator.accumulate(startKyoku(kyoku: 3))
+        XCTAssertFalse(accumulator.hasUploadableWindow)
+    }
+
     func test_startGame_resetsEverything() {
         var accumulator = KyokuStreamAccumulator()
         accumulator.accumulate(startGame())
@@ -144,6 +165,16 @@ final class KyokuStreamAccumulatorTests: XCTestCase {
         let shaped = KyokuStreamAccumulator.apiEvent(event, is3P: false)
         XCTAssertNil(shaped[MJAIEventKey.oplistSequence])
         XCTAssertEqual(shaped["pai"] as? String, "1m")
+    }
+
+    func testAcceptanceOccursOncePerActorPerRound() {
+        var stream = KyokuStreamAccumulator()
+        stream.accumulate(["type": "start_game"])
+        for _ in 0..<2 {
+            stream.accumulate(["type": "start_kyoku"])
+            for seat in [1, 1, 2] { stream.accumulate(["type": "reach_accepted", "actor": seat]) }
+            XCTAssertEqual(stream.events.compactMap { $0["actor"] as? Int }, [1, 2])
+        }
     }
 
     func test_apiEvent_reach_isBareTypeAndActor() {
@@ -636,6 +667,43 @@ final class AkagiApiClientTests: XCTestCase {
 
 @MainActor
 final class CloudInferenceConfigTests: XCTestCase {
+    func testProbeDropsReplacedRequestsAndClearsOldPlanOnManualFailure() {
+        var state = CloudProbeState()
+        let key = CloudKeyStatus(from: ["plan": "fixture"])
+        let models = [CloudModelInfo(id: "x", game: "3p", desc: "")]
+        let auto = state.begin(revision: 1, manual: false)
+        XCTAssertTrue(state.update(.probing, for: auto, revision: 1))
+        let result = CloudProbeState.Phase.automatic(.ok(key, models: models))
+        XCTAssertTrue(state.update(result, for: auto, revision: 1))
+        XCTAssertEqual(state.current(revision: 1).models, models)
+        XCTAssertEqual(state.current(revision: 1).keyStatus, key)
+        XCTAssertEqual(state.current(revision: 2), .idle)
+        XCTAssertFalse(state.update(result, for: auto, revision: 2))
+
+        let manual = state.begin(revision: 1, manual: true)
+        XCTAssertEqual(state.current(revision: 1), .testing)
+        XCTAssertNil(state.current(revision: 1).models)
+        XCTAssertFalse(state.update(result, for: auto, revision: 1))
+        XCTAssertTrue(state.update(.manual(.failed("offline")), for: manual, revision: 1))
+        XCTAssertNil(state.current(revision: 1).keyStatus)
+        XCTAssertEqual(state.current(revision: 1).failure, .failed("offline"))
+        let next = state.begin(revision: 2, manual: false)
+        XCTAssertFalse(state.update(.manual(.ok(status: "ok", models: models, key: key)), for: manual, revision: 2))
+        XCTAssertTrue(state.update(.automatic(.ok(key, models: nil)), for: next, revision: 2))
+        XCTAssertNil(state.current(revision: 2).models)
+        XCTAssertNil(state.current(revision: 2).failure)
+    }
+
+    func testSelectionWarningRequiresAResponseAndRespectsPlayerCount() {
+        let models = [CloudModelInfo(id: "A", game: "3p", desc: ""), CloudModelInfo(id: "B", game: "", desc: "")]
+        XCTAssertFalse(CloudModelInfo.isUnavailable("A", game: "4p", in: nil))
+        XCTAssertFalse(CloudModelInfo.isUnavailable("  ", game: "4p", in: models))
+        XCTAssertFalse(CloudModelInfo.isUnavailable(" B ", game: "4p", in: models))
+        XCTAssertFalse(CloudModelInfo.isUnavailable("A", game: "3p", in: models))
+        XCTAssertTrue(CloudModelInfo.isUnavailable("A", game: "4p", in: models))
+        XCTAssertTrue(CloudModelInfo.isUnavailable("A", game: "3p", in: []))
+    }
+
 
     private func config(enabled: Bool = true,
                         baseURL: String = "https://api.example.com",

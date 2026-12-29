@@ -23,7 +23,7 @@ nonisolated enum AutoPlayMode: String, CaseIterable {
 
     /// 是否顯示推薦（側欄 `DecisionSidebar` 與遊戲內推薦通道共用同一個閘門）
     ///
-    /// 兩個顯示面都必須讀它（`DecisionSidebar`、`GameStore.updateHighlight(showRecommendation:)`）：
+    /// 兩個顯示面都必須讀它（`DecisionSidebar`、`WebSession.syncHighlight()`）：
     /// 漏掉任一邊，`.off` 就只擋得住自動送出，該面照列推薦／照染高亮，
     /// 於是「關閉」在畫面上跟「推薦」看起來一樣。
     ///

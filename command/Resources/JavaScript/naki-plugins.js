@@ -926,9 +926,10 @@
         return typeof method !== 'string' || method.indexOf('.lq.Lobby.') !== 0
             || SEND_FORBIDDEN_METHODS.indexOf(method) !== -1;
     }
-    // respondLocally 禁用名單：送出禁改名單，加 LiqiParser 在送出方向有副作用的兩個取消方法（plugin-v2.md §4.3）。
+    // respondLocally 禁用名單：送出禁改名單，加 LiqiParser 在送出方向會改變配桌狀態的取消、加入及建立房間方法（plugin-v2.md §4.3）。
     // JSContractTests 從 LiqiParser 反查，缺一即紅；rewriteAllow 解不開
-    var RESPOND_FORBIDDEN_METHODS = ['.lq.Lobby.cancelUnifiedMatch', '.lq.Lobby.cancelMatch'];
+    var RESPOND_FORBIDDEN_METHODS = ['.lq.Lobby.cancelUnifiedMatch', '.lq.Lobby.cancelMatch',
+        '.lq.Lobby.joinRoom', '.lq.Lobby.createRoom'];
     function isRespondForbidden(method) { return isSendForbidden(method) || RESPOND_FORBIDDEN_METHODS.indexOf(method) !== -1; }
 
     // Phase 4 變長 replace／drop 的禁改名單（docs/archive/plan/plugin-v2-phase4.md §4），rewriteAllow 解不開，canonical 全名比對。
@@ -1533,6 +1534,12 @@
         // Swift 端 toggle 時呼叫：先 setGrant 下發權威 grant，再由呼叫端 evaluateJavaScript
         // 插件源碼（源碼會呼叫 register，register 讀 grant 生效）。disable 反向移除。
         // 這條路不經 WKUserScript，所以不必重新載入頁面。
+
+        // 更新後的 manifest 即使拿掉 sendGuard，當前頁面的舊實例仍須保留至重載。
+        requiresPageReload: function (id) {
+            var entry = registry.get(id);
+            return tainted.has(id) || !!(entry && (entry.grant.sendGuard || []).length);
+        },
 
         // 設定/更新某 id 的 grant（register 前必須先有 grant，否則 register 會被拒）
         setGrant: function (id, grant) {

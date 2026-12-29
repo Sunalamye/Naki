@@ -26,7 +26,7 @@ final class AutoConfirmDispatcherTests: XCTestCase {
         LiqiSendResult(method: ".lq.FastTest.confirmNewRound",
                        msgId: 60001, byteCount: 20,
                        success: success,
-                       detail: success ? "socket=0 bytes=20" : "no_game_gateway_connection")
+                       detail: success ? "socket=0 bytes=20" : "send_failed")
     }
 
     /// RESPONSE 紀錄：hasError 由 `fields["field1"]` 是否存在決定（ResCommon.error = field 1）

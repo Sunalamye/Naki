@@ -7,6 +7,7 @@
 //  守衛本身的行為在 scripts/plugin-v2-b2-regression.cjs。
 //
 
+import SwiftUI
 import XCTest
 
 @testable import Naki
@@ -20,6 +21,34 @@ final class PluginSendGuardTests: XCTestCase {
         {"schemaVersion":1,"apiVersion":1,"id":"p","name":"n","version":"1","entry":"plugin.js",
         "capabilities":["observe"],"methods":\(methods)\(guarded)}
         """.utf8))
+    }
+
+    func testGuardedPluginLoadsOnlyAtDocumentStartWithSavedSettings() throws {
+        let data = Data("""
+        {"schemaVersion":1,"apiVersion":1,"id":"p","name":"n","version":"1","entry":"plugin.js",
+        "capabilities":["observe"],"methods":[".lq.Lobby.changeCharacterSkin"],
+        "sendGuard":[".lq.Lobby.changeCharacterSkin"],"settings":{"theme":{"type":"string","default":"light"}}}
+        """.utf8)
+        let manifest = try JSONDecoder().decode(PluginManifest.self, from: data)
+        let descriptor = PluginDescriptor(id: "p", directory: FileManager.default.temporaryDirectory,
+                                          manifest: manifest, entrySource: "startFixture();", failure: nil)
+        XCTAssertTrue(descriptor.requiresPageReload)
+        XCTAssertEqual(PluginsPageView.reloadHint(for: descriptor), LocalizedStringKey(
+            "此插件的啟用、更新和設定變更會在下次重新載入遊戲頁面時生效。停用立即生效，送出守衛會保留到重載。"))
+        let update = PluginDescriptor(id: "p", directory: descriptor.directory,
+                                      manifest: try self.manifest(sendGuard: nil), entrySource: "startFixture();", failure: nil)
+        XCTAssertNotNil(PluginRegistry.enableScript(for: update))
+        XCTAssertEqual(PluginsPageView.reloadHint(for: update), LocalizedStringKey(
+            "一般插件可立即套用變更。若此頁仍有舊版插件的送出守衛，請重新載入遊戲頁面。"))
+        XCTAssertNil(PluginRegistry.enableScript(for: descriptor))
+        XCTAssertNil(PluginRegistry.enableScript(for: descriptor, overrides: ["theme": "dark"]))
+        let injection = try XCTUnwrap(PluginRegistry.buildInjectionScript(
+            descriptors: [descriptor], enabled: ["p"], overridesFor: { _ in ["theme": "dark"] }))
+        XCTAssertTrue(injection.contains(#""theme":"dark""#))
+        XCTAssertTrue(injection.contains("startFixture();"))
+        XCTAssertTrue(injection.contains("beginBootstrap"))
+        XCTAssertTrue(PluginRegistry.disableScript(id: "p").contains(".disable("))
+        XCTAssertNil(PluginRegistry.buildInjectionScript(descriptors: [descriptor], enabled: []))
     }
 
     func testSendGuardAcceptsLobbyMethodsListedInMethods() throws {

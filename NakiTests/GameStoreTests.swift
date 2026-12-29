@@ -38,7 +38,7 @@ final class GameStoreTests: XCTestCase {
         XCTAssertEqual(store.gameState.kyoku, 1, "GameState() 預設 kyoku 應為 1")
         XCTAssertFalse(store.botStatus.isActive)
 
-        store.apply(controller: controller, showRecommendation: true)
+        store.apply(controller: controller)
 
         // 沒有 await、沒有等下一個 runloop：呼叫回來就必須看得到
         XCTAssertEqual(store.gameState, controller.gameState)
@@ -58,7 +58,7 @@ final class GameStoreTests: XCTestCase {
         let store = GameStore()
         let controller = NativeBotController()   // 沒有 createBot → bot == nil
 
-        store.apply(controller: controller, showRecommendation: true)
+        store.apply(controller: controller)
 
         XCTAssertFalse(controller.isInitialized, "前置：這個 controller 還沒有 bot")
         XCTAssertFalse(store.botStatus.isActive,
@@ -77,7 +77,7 @@ final class GameStoreTests: XCTestCase {
                        source: "test")
 
         let store = GameStore()
-        store.apply(controller: NativeBotController(), showRecommendation: true)
+        store.apply(controller: NativeBotController())
 
         XCTAssertTrue(store.botStatus.canDiscard)
         XCTAssertTrue(store.botStatus.canRiichi)
@@ -124,27 +124,35 @@ final class GameStoreTests: XCTestCase {
 
     func testUpdateHighlightFollowsMode() {
         let store = GameStore()
-        store.recommendations = [Recommendation(tile: "5m", probability: 0.9, actionType: .discard)]
-
-        store.updateHighlight(showRecommendation: true)
+        store.autoPlayMode = .recommend
+        store.recommendations = [Recommendation(tile: "reach", probability: 0.9, actionType: .riichi)]
+        let first = store.invalidateHighlight()
+        XCTAssertNil(store.highlightedTile)
+        store.acceptHighlight(["reach", "5m", "chi_0", "pon", "kan"], revision: first)
         XCTAssertEqual(store.highlightedTile, "5m")
 
-        // `.off`：畫面上的標記會被 clear()，欄位不跟著空就是在說謊
-        store.updateHighlight(showRecommendation: false)
+        let latest = store.invalidateHighlight()
+        store.acceptHighlight(["4m", "5mr"], revision: latest)
+        store.acceptHighlight(["9p"], revision: first)
+        XCTAssertEqual(store.highlightedTiles, ["4m", "5mr"])
         XCTAssertNil(store.highlightedTile)
 
-        // 切回來要立刻標回目前的第一推薦，不必等下一次 Bot 回應
-        store.updateHighlight(showRecommendation: true)
-        XCTAssertEqual(store.highlightedTile, "5m")
+        store.autoPlayMode = .off
+        let hidden = store.invalidateHighlight()
+        store.acceptHighlight(["2p"], revision: hidden)
+        XCTAssertTrue(store.highlightedTiles.isEmpty)
     }
 
     func testApplyClearsHighlightWhenRecommendationHidden() {
         let store = GameStore()
+        store.autoPlayMode = .recommend
         store.recommendations = [Recommendation(tile: "5m", probability: 0.9, actionType: .discard)]
-        store.updateHighlight(showRecommendation: true)
-
-        store.apply(controller: NativeBotController(), showRecommendation: false)
-
+        let first = store.invalidateHighlight()
+        store.acceptHighlight(["5m"], revision: first)
+        XCTAssertEqual(store.highlightedTile, "5m")
+        store.apply(controller: NativeBotController())
+        store.recommendations = [Recommendation(tile: "6m", probability: 0.9, actionType: .discard)]
+        store.acceptHighlight(["5m"], revision: first)
         XCTAssertNil(store.highlightedTile)
     }
 
@@ -154,12 +162,14 @@ final class GameStoreTests: XCTestCase {
     /// 清除若被延後，那一輪高亮還會拿到上一局的推薦。
     func testClearAfterBotDeletedIsVisibleImmediately() {
         let store = GameStore()
-        store.apply(controller: NativeBotController(), showRecommendation: true)
+        store.apply(controller: NativeBotController())
         store.botStatus.isActive = true
         store.recommendations = [Recommendation(tile: "5m", probability: 0.9, actionType: .discard)]
         store.tehaiTiles = ["1m", "2m"]
         store.tsumoTile = "3m"
-        store.updateHighlight(showRecommendation: true)
+        store.autoPlayMode = .recommend
+        store.acceptHighlight(["5m"], revision: store.invalidateHighlight())
+        XCTAssertEqual(store.highlightedTile, "5m")
 
         store.clearAfterBotDeleted()
 
@@ -362,7 +372,7 @@ final class SingleGameStoreSourceTests: XCTestCase {
         let scanned = ["ViewModels/", "App/", "Services/Web/"]
         let mirrors = ["statusMessage", "isConnected", "recommendationCount", "gameState",
                        "botStatus", "recommendations", "tehaiTiles", "tsumoTile",
-                       "highlightedTile"]
+                       "highlightedTile", "highlightedTiles"]
         let declaration = try NSRegularExpression(
             pattern: #"var\s+(\#(mirrors.joined(separator: "|")))\s*(:|=)"#)
 

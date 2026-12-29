@@ -1,81 +1,36 @@
-# Release 發布流程
+# 發布 Naki
 
-本文件說明 Naki 專案的版本發布流程。
+發布使用 [release.sh](.claude/skills/release-manager/scripts/release.sh)。從專案根目錄執行，使用 `main` 分支。**腳本會提交版本變更、建立標籤、推送到 GitHub 並公開發布檔案。** 只要驗證修正或建置本機版本時，請依 [README 的開發者說明](README.md#給開發者) 執行測試和建置。
 
-## 前置準備
+## 發布前檢查
 
-1. 確保所有功能分支已合併到 `master`
-2. 確保 `dist/` 目錄包含最新的構建產物：
-   - `Naki.dmg` - macOS 安裝映像檔
-   - `Naki.zip` - macOS 應用程式壓縮檔
+- 確認要發布的變更已在 `main`，工作樹與暫存區乾淨。先核對遠端分支及標籤，若有分歧先檢查雙方提交，保留尚未整合的工作。
+- 檢查 `Package.resolved` 鎖定的 MortalSwift 和 MCPKit 提交，確認遠端可取得預期的版本。腳本只列出 MortalSwift 的版本摘要，不能代替核對。
+- 需要 Xcode、macOS 與 iOS SDK、可用的 GitHub CLI，以及對目標專案的發布權限。確認此版需要的模型、測試與發行說明均已備妥。
+- 腳本會清空 `build-test`、`build`、`build-ios`、`dist`，並使用固定的 `/tmp/naki_dmg` 和 `/tmp/naki_ipa`。先確定這些路徑沒有待保留資料，也沒有另一份建置或發布在使用。
+- 發布說明檔可放在工作樹以外，避免未追蹤檔案造成前置檢查失敗。版本號用 `X.Y.Z`，不加 `v`。
 
-## 發布步驟
+## 正式發布
 
-### 1. 同步遠端更新
-
-```bash
-git fetch origin
-git pull origin master
-# 若有 force push 導致分歧
-git reset --hard origin/master
-```
-
-### 2. 合併功能分支（如有）
+將 `VERSION` 設為本次版本號，`NOTES_FILE` 設為已審閱的發行說明檔路徑。下列命令會進入正式發布流程。
 
 ```bash
-git checkout master
-git merge <feature-branch>
-git push origin master
-
-# 刪除已合併的分支
-git branch -d <feature-branch>
-git push origin --delete <feature-branch>
+bash .claude/skills/release-manager/scripts/release.sh "${VERSION:?}" --notes-file "${NOTES_FILE:?}"
 ```
 
-### 3. 更新 README.md
+1. 腳本檢查工作樹、本機標籤和 GitHub CLI 授權，接著執行 `NakiTests`。指定 `--yes` 會略過互動確認。
+2. 更新 Xcode 的 `MARKETING_VERSION`、README 版本徽章和 `CLAUDE.md` 的 App 版本。重新建置 macOS Release，封存未簽名的 iOS Release，核對兩個 App 的 `CFBundleShortVersionString`。
+3. 產生 `dist/Naki.dmg`、`dist/Naki.zip` 和 `dist/Naki-M.ipa`。需要時建立版本提交，再建立附註標籤 `vX.Y.Z`，推送 `main` 及標籤，最後建立 GitHub Release 並上傳三份產物。
 
-更新以下內容：
-- 版本 badge：`https://img.shields.io/badge/Version-X.Y.Z-green`
-- TODO 列表：標記已完成項目為 `[x]`
+## 核對與失敗處理
 
-```bash
-git add README.md
-git commit -m "docs: Update README for vX.Y.Z"
-git push origin master
-```
-
-### 4. 創建 Git Tag
-
-```bash
-git tag -a vX.Y.Z -m "Release vX.Y.Z"
-git push origin vX.Y.Z
-```
-
-### 5. 創建 GitHub Release
-
-```bash
-gh release create vX.Y.Z \
-  --title "Naki vX.Y.Z" \
-  --notes "## What's Changed
-- 功能更新 1
-- 功能更新 2
-
-## Downloads
-- **Naki.dmg** - macOS 安裝映像檔
-- **Naki.zip** - macOS 應用程式壓縮檔" \
-  dist/Naki.dmg dist/Naki.zip
-```
-
-若 `gh` 未授權，先執行：
-```bash
-gh auth login -h github.com
-# 或使用 token
-echo "<your-token>" | gh auth login --with-token
-```
+- 核對遠端 `main`、標籤指向的提交、GitHub Release 的版本及三份下載檔。只推送分支不會建立發行版。
+- 版本更新後、建立標籤前的失敗會嘗試還原版本檔。這個動作無法撤銷已建立的提交，也不保證清掉已暫存的內容。先檢查 `git status`、暫存差異、最新提交和標籤。
+- 分支推送、標籤推送及公開發布是分開的步驟。中斷時先確認遠端已完成哪幾步，再從缺少的步驟恢復。不要用舊產物覆蓋其他版本，也不要改寫已公開的歷史。
 
 ## 版本號規則
 
-採用 [Semantic Versioning](https://semver.org/)：
+目前採用 [Semantic Versioning](https://semver.org/)。
 
 | 版本 | 說明 |
 |-----|------|
@@ -83,7 +38,6 @@ echo "<your-token>" | gh auth login --with-token
 | MINOR (Y) | 向下相容的功能新增 |
 | PATCH (Z) | 向下相容的問題修復 |
 
-範例：
 - `1.0.0` → `1.0.1`：Bug 修復
 - `1.0.1` → `1.1.0`：新增功能
 - `1.1.0` → `2.0.0`：重大變更
@@ -104,23 +58,3 @@ echo "<your-token>" | gh auth login --with-token
 | `refactor` | 重構 |
 | `ci` | CI/CD 相關 |
 | `chore` | 其他雜項 |
-
-## 發布腳本
-
-**唯一的發布入口是 `.claude/skills/release-manager/scripts/release.sh`：**
-
-```bash
-bash .claude/skills/release-manager/scripts/release.sh 2.9.0
-```
-
-它會 preflight（工作樹乾淨、版本沒撞 tag、gh 授權、MortalSwift pin）→ 跑 NakiTests
-→ bump 三處版本 → build（macOS Release + iOS 編譯驗證）→ 讀產物的
-`CFBundleShortVersionString` 比對版本 → package → commit + tag → push → gh release。
-中途失敗會還原版本號改動。細節見 `release-manager` skill。
-
-> **這裡曾經放過一份「快速發布腳本」，已於 2026-08-07 移除。**
-> 那份會發出壞掉的 release：它**完全不 build**（直接上傳 `dist/` 裡的殘留檔案，
-> 而 `.gitignore` 忽略 `dist/`，所以那可能是上一版甚至根本不存在）、
-> 只改 README badge 而**不動 `MARKETING_VERSION`**（App 內顯示的版本不會變）、
-> 而且 push 到 `master`（這個 repo 的預設分支是 `main`）。
-> 需要發布就用上面那一支，不要另外抄一份。

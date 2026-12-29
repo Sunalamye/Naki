@@ -521,3 +521,33 @@ final class AutoPlayDecisionResolverTests: XCTestCase {
     XCTAssertTrue(reason.hasPrefix("action_riichi_not_in_oplist"), "reason 記首選: \(reason)")
   }
 }
+
+extension AutoPlayDecisionResolverTests {
+  @MainActor
+  func testUnsendableChiAndPonSelectOnlyCurrentAuthorizedPass() {
+    let store = LiqiOperationStore()
+    let chi = Recommendation(tile: "chi_2", probability: 0.9, actionType: .chi, chiVariant: 2)
+    let pon = Recommendation(tile: "pon", probability: 0.9, actionType: .pon, consumed: ["5p", "5pr"])
+    let pass = rec(.none, "", 0.1)
+    for (choice, kind, combinations, tile): (Recommendation, LiqiOperationType, [String], String) in [
+      (chi, .chi, ["4m|5m"], "3m"), (chi, .chi, ["4m|5m", "2m|4m"], "3m"),
+      (pon, .pon, ["5p|5p"], "5p"), (rec(.pon, "pon"), .pon, ["0p|5p", "5p|5p"], "5p")
+    ] {
+      let offer = store.record(seat: 0, operations: [.init(type: kind, combination: combinations)],
+                               contextTile: tile, source: "ActionDiscardTile")
+      XCTAssertFalse(AutoPlayDecisionResolver.isSupported(choice, by: offer))
+      let decision = AutoPlayDecisionResolver.resolve(
+        snapshot: offer, recommendations: [choice, pass], mode: .auto, seat: 0, isSanma: false,
+        recommendationsOplistSequence: offer.sequence)
+      XCTAssertEqual(decision, .send(action: .none, tile: pass.displayTile))
+      let stale = AutoPlayDecisionResolver.resolve(
+        snapshot: offer, recommendations: [choice, pass], mode: .auto, seat: 0, isSanma: false,
+        recommendationsOplistSequence: offer.sequence &+ 1)
+      guard case .none = stale else { return XCTFail("stale pass") }
+    }
+    let chiOffer = store.record(seat: 0, operations: [.init(type: .chi, combination: ["1m|2m"])], contextTile: "3m")
+    XCTAssertTrue(AutoPlayDecisionResolver.isSupported(chi, by: chiOffer))
+    let ponOffer = store.record(seat: 0, operations: [.init(type: .pon, combination: ["5p|0p"])], contextTile: "5p")
+    XCTAssertTrue(AutoPlayDecisionResolver.isSupported(pon, by: ponOffer))
+  }
+}

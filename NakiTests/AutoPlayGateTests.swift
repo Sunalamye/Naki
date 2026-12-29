@@ -322,7 +322,7 @@ final class AutoPlayGateTests: XCTestCase {
         let ron = snapshot(types: [3, 9], sequence: 5)
         XCTAssertTrue(AutoPlayGate.isStale(recommendationsOplistSequence: 4, for: discard))
         XCTAssertFalse(AutoPlayGate.isStale(recommendationsOplistSequence: 5, for: discard), "同批不算過期")
-        XCTAssertFalse(AutoPlayGate.isStale(recommendationsOplistSequence: 6, for: discard))
+        XCTAssertTrue(AutoPlayGate.isStale(recommendationsOplistSequence: 6, for: discard))
         XCTAssertFalse(AutoPlayGate.isStale(recommendationsOplistSequence: nil, for: discard),
                        "provenance 未知不算過期，否則整局 0 觸發")
         XCTAssertFalse(AutoPlayGate.isStale(recommendationsOplistSequence: 4, for: tsumo), "有自摸不擋")

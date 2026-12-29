@@ -158,6 +158,7 @@ enum NakiStatePayload {
         "canPon": bot.canPon,
         "canKan": bot.canKan,
         "canAgari": bot.canAgari,
+        "canKita": bot.canKita,
       ],
       "hand": [
         "tehai": store.tehaiTiles,

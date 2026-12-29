@@ -139,14 +139,14 @@ nonisolated enum LiqiWire {
 }
 
 /// 解析 Protobuf Varint（`LiqiWire.decodeVarint` 的舊名；呼叫端很多，保留為薄殼）
-func parseVarint(_ data: Data, offset: Int) -> (value: Int, newOffset: Int)? {
+nonisolated func parseVarint(_ data: Data, offset: Int) -> (value: Int, newOffset: Int)? {
     LiqiWire.decodeVarint(data, offset: offset)
 }
 
 // MARK: - Protobuf Block
 
 /// Protobuf 數據塊
-struct ProtobufBlock {
+nonisolated struct ProtobufBlock {
     let fieldId: Int
     let wireType: Int
     let data: Data
@@ -158,6 +158,11 @@ struct ProtobufBlock {
 
 /// 從 Protobuf 二進制數據解析出塊列表
 func parseProtobufBlocks(_ data: Data) -> [ProtobufBlock] {
+    decodeProtobufBlocks(data) { liqiLog($0) }
+}
+
+/// 一般事件可保留已解析的部分，回應的 Error 必須完整才能判為成功。
+nonisolated func decodeProtobufBlocks(_ data: Data, keepFixed: Bool = false, onFailure: (String) -> Void) -> [ProtobufBlock] {
     var blocks: [ProtobufBlock] = []
     var offset = 0
 
@@ -169,7 +174,7 @@ func parseProtobufBlocks(_ data: Data) -> [ProtobufBlock] {
         // liqi.json 裡 field >= 16 很常見（ActionNewRound 16/17/19/20/21/26、
         // HuleInfo 15…27），所以這不是理論問題。
         guard let (tag, tagEnd) = parseVarint(data, offset: offset) else {
-            liqiLog("[LiqiParser] parseProtobufBlocks: tag 解不出來 at offset \(offset)，停止（保留 \(blocks.count) blocks）")
+            onFailure("[LiqiParser] parseProtobufBlocks: tag 解不出來 at offset \(offset)，停止（保留 \(blocks.count) blocks）")
             return blocks
         }
         let wireType = tag & 0x07
@@ -178,7 +183,7 @@ func parseProtobufBlocks(_ data: Data) -> [ProtobufBlock] {
 
         // field 0 不是合法欄位編號；出現它代表這段 bytes 不是我們以為的 protobuf
         guard fieldId >= 1 else {
-            liqiLog("[LiqiParser] parseProtobufBlocks: 非法 field 0（tag=\(tag)），停止（保留 \(blocks.count) blocks）")
+            onFailure("[LiqiParser] parseProtobufBlocks: 非法 field 0（tag=\(tag)），停止（保留 \(blocks.count) blocks）")
             return blocks
         }
 
@@ -187,6 +192,7 @@ func parseProtobufBlocks(_ data: Data) -> [ProtobufBlock] {
             // 切 block 只需要長度：用有號版本才跳得過負數欄位的 10 bytes，
             // 否則同一則訊息後面的欄位會全部丟失。值由各欄位自己決定怎麼解。
             guard let (_, newOffset) = LiqiWire.decodeSignedVarint(data, offset: offset) else {
+                onFailure("[LiqiParser] parseProtobufBlocks: 欄位資料不完整")
                 return blocks
             }
             // 存儲原始 varint 字節（包含正確的編碼）
@@ -196,13 +202,17 @@ func parseProtobufBlocks(_ data: Data) -> [ProtobufBlock] {
 
         case 1: // 64-bit (fixed64 / sfixed64 / double) — 正確跳過 8 bytes
             guard offset + 8 <= data.count else {
-                liqiLog("[LiqiParser] parseProtobufBlocks: fixed64 field \(fieldId) truncated at offset \(offset), stopping (kept \(blocks.count) blocks)")
+                onFailure("[LiqiParser] parseProtobufBlocks: fixed64 field \(fieldId) truncated at offset \(offset), stopping (kept \(blocks.count) blocks)")
                 return blocks
+            }
+            if keepFixed {
+                blocks.append(ProtobufBlock(fieldId: fieldId, wireType: wireType, data: data.subdata(in: offset..<(offset + 8))))
             }
             offset += 8
 
         case 2: // Length-delimited (string, bytes, embedded message)
             guard let (length, newOffset) = parseVarint(data, offset: offset) else {
+                onFailure("[LiqiParser] parseProtobufBlocks: 欄位資料不完整")
                 return blocks
             }
             offset = newOffset
@@ -211,7 +221,7 @@ func parseProtobufBlocks(_ data: Data) -> [ProtobufBlock] {
             // 先比較 length 與 (data.count - offset)（此時 offset <= data.count），
             // 避免直接算 offset + length 時被超大 varint 造成整數溢位/越界。
             guard length >= 0, length <= data.count - offset else {
-                liqiLog("[LiqiParser] parseProtobufBlocks: length-delimited field \(fieldId) invalid length \(length) (remaining \(data.count - offset)), stopping (kept \(blocks.count) blocks)")
+                onFailure("[LiqiParser] parseProtobufBlocks: length-delimited field \(fieldId) invalid length \(length) (remaining \(data.count - offset)), stopping (kept \(blocks.count) blocks)")
                 return blocks
             }
 
@@ -221,20 +231,40 @@ func parseProtobufBlocks(_ data: Data) -> [ProtobufBlock] {
 
         case 5: // 32-bit (fixed32 / sfixed32 / float) — 正確跳過 4 bytes
             guard offset + 4 <= data.count else {
-                liqiLog("[LiqiParser] parseProtobufBlocks: fixed32 field \(fieldId) truncated at offset \(offset), stopping (kept \(blocks.count) blocks)")
+                onFailure("[LiqiParser] parseProtobufBlocks: fixed32 field \(fieldId) truncated at offset \(offset), stopping (kept \(blocks.count) blocks)")
                 return blocks
+            }
+            if keepFixed {
+                blocks.append(ProtobufBlock(fieldId: fieldId, wireType: wireType, data: data.subdata(in: offset..<(offset + 4))))
             }
             offset += 4
 
         default:
             // wireType 3/4 為已棄用的 group start/end；長度未知無法安全跳過，
             // 安全中止並記錄，但保留已解析出的 blocks（不因單一未知欄位丟掉整條訊息）。
-            liqiLog("[LiqiParser] parseProtobufBlocks: unsupported wireType \(wireType) at field \(fieldId), stopping (kept \(blocks.count) blocks)")
+            onFailure("[LiqiParser] parseProtobufBlocks: unsupported wireType \(wireType) at field \(fieldId), stopping (kept \(blocks.count) blocks)")
             return blocks
         }
     }
 
     return blocks
+}
+
+extension LiqiWire {
+    /// .lq.Error.code 為 uint32。空子訊息依 proto3 為 OK，欄位可任意排序。
+    nonisolated static func errorCode(_ data: Data) -> Int? {
+        var valid = true
+        let fields = decodeProtobufBlocks(data, keepFixed: true) { _ in valid = false }
+        guard valid else { return nil }
+        var code: Int?
+        for field in fields where field.fieldId == 1 {
+            guard code == nil, field.wireType == 0,
+                  let raw = decodeVarint(field.data, offset: 0)?.value,
+                  UInt32(exactly: raw) != nil else { return nil }
+            code = raw
+        }
+        return code ?? 0
+    }
 }
 
 // MARK: - Envelope

@@ -120,6 +120,18 @@ test('atlas decoder rejects full-screen, invalid scale and invalid offsets',()=>
   assert.equal(H.decode([0.1,0.25,0,0.25]),'5pr');assert.equal(H.decode([0.1,0.25,0.15,0.25]),null);
   assert.equal(H.decode([0.1,0.25,NaN,0.25]),null);
 });
+test('highlight publication distinguishes a fresh set, repeat, and clear from an idle hook',()=>{
+  const {c}=renderer();const H=c.__nakiHighlight;
+  const start=H.state().targetRevision;
+  for(let i=1;i<=2;i++){
+    H.set([{tile:'7p',color:[1,0,0]}],null);
+    assert.equal(H.state().targetRevision,start+i);
+    assert.equal(H.state().installed,true);
+  }
+  H.clear();
+  assert.equal(H.state().targetRevision,start+3);
+  assert.deepEqual(Object.keys(H.state().targets),[]);
+});
 test('WebGL1 fallback tints tile only and restores uniform even on exception',()=>{
   const {c,gl}=renderer();c.__nakiHighlight.set([{tile:'7p',color:[0.45,1,0.5]}],null);
   gl.drawElements(4,6,0,0);assert.deepEqual(gl.draws[0],[0.45,1,0.5,1]);assert.deepEqual(gl.color,[1,1,1,1]);
@@ -404,4 +416,39 @@ test('close then error releases only once', () => {
   const ws = socket(GATEWAY); ws.readyState = 3;
   ws.listeners.close({ code: 1006, reason: '' }); ws.listeners.error({});
   assert.equal(closed, 1); assert.equal(c.__nakiWebSocket.getConnections().length, 0);
+});
+
+test('nickname request bookkeeping follows each socket, including error and close', () => {
+  const { c, socket } = page();
+  const first = socket('wss://game.example/gateway');
+  const second = socket('wss://game.example/game-gateway');
+  const pending = () => c.__nakiHideNames.getStatus().pendingRequests;
+  const empty = request(7, '.lq.Foo');
+  first.send(empty);
+  second.send(empty.buffer);
+  assert.equal(pending(), 2);
+  first.listeners.close({code:1000, reason:''});
+  assert.equal(pending(), 1);
+  second.listeners.message({data:response(7).buffer});
+  assert.equal(pending(), 0);
+  for (let i = 1; i <= 260; ++i) second.send(request(i, '.lq.Foo'));
+  assert.equal(pending(), 256);
+  second.listeners.error({});
+  assert.equal(pending(), 0);
+  second.listeners.close({code:1000, reason:''});
+  assert.equal(pending(), 0);
+});
+
+test('game methods require a game connection even when the lobby stays open', () => {
+  const {c,socket} = page();
+  const lobby = socket('wss://game.example/gateway');
+  const game = socket('wss://game.example/game-gateway');
+  const send = () => c.__nakiWebSocket.sendRaw(b64(request(60005, '.lq.FastTest.confirmNewRound')));
+  assert.equal(send().success,true);
+  game.listeners.close({code:1000,reason:''});
+  assert.equal(send().reason,'no_game_gateway_connection');
+  lobby.listeners.close({code:1000,reason:''});
+  assert.equal(send().reason,'no_open_majsoul_connection');
+  assert.equal(game.sent.length,1);
+  assert.equal(lobby.sent.length,0);
 });

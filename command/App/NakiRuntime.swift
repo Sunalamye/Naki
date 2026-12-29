@@ -272,7 +272,10 @@ final class NakiRuntime {
         // 收斂＋持久化只有 `AutoPlayAvailability.commit` 一處
         let effective = AutoPlayAvailability.commit(
             mode, autoPlaySupported: settings.supportsAutoPlay)
+        let changed = store.autoPlayMode != effective
         store.autoPlayMode = effective
+        // 先同步撤銷舊模式的發送權，再等 WebKit；切走又切回時不能復活舊重試。
+        if changed { autoPlayEngine?.modeDidChange(wakeImmediately: false) }
 
         if effective != mode {
             store.statusMessage = L10n.text("此裝置不支援自動送出，已改為推薦模式")
@@ -286,14 +289,15 @@ final class NakiRuntime {
 
         // 模式一改就要立刻反映在畫面上，不能等下一次 Bot 回應：
         // 切到 `.off` 時把遊戲內標記清掉，切回 `.recommend` / `.auto` 時重新染上。
-        store.updateHighlight(showRecommendation: effective.showRecommendation)
+        store.invalidateHighlight()
         Task { [weak self] in
             guard let self else { return }
             await self.session.syncHighlight()
 
             // 切到自動時，先把當前推薦真正畫到頁面，再開始動作計時。
             // 否則 0～1 秒的動作延遲可能先跑完，高亮看起來只在出牌前閃一下。
-            self.autoPlayEngine?.modeDidChange()
+            guard self.store.autoPlayMode == effective else { return }
+            self.autoPlayEngine?.wake()
         }
 
         // 離開全自動就取消待排的續局。不取消的話，使用者切回「推薦」之後，
@@ -393,7 +397,7 @@ final class NakiRuntime {
     /// 熱插拔：開關插件**免重新載入頁面**。
     ///
     /// 持久化到 `enabledPluginIds`（下次啟動照舊生效），同時對**當前活著的頁面**注入
-    /// enable/disable JS 讓它立即生效。這條路不經 WKUserScript，所以不必 reload。
+    /// enable/disable JS。帶頁面守衛的插件只在下次 document-start 啟用、更新，停用仍立即執行。
     /// 找不到（或無效）的插件只持久化、不注入——避免注入壞源碼。
     func setPluginEnabled(id: String, enabled: Bool) {
         if enabled { settings.enabledPluginIds.insert(id) }
@@ -421,7 +425,13 @@ final class NakiRuntime {
             script = PluginRegistry.disableScript(id: id)
         }
         guard let script else { return }
-        session.fireJavaScript(script, label: "插件\(enabled ? "啟用" : "停用") \(id)")
+        store.invalidateHighlight()
+        let pending = session.fireJavaScript(script, label: "插件\(enabled ? "啟用" : "停用") \(id)")
+        Task { [weak self] in
+            await pending.value
+            guard let self, !self.store.recommendations.isEmpty else { return }
+            await self.session.syncHighlight()
+        }
     }
 
     private static let diagnosticsScript = """
@@ -433,12 +443,14 @@ final class NakiRuntime {
     func pluginDiagnostics(reinject: Bool) async -> PluginDiagnostics {
         do {
             if reinject {
+                store.invalidateHighlight()
                 for descriptor in pluginDescriptors
                 where settings.enabledPluginIds.contains(descriptor.id) && descriptor.isValid {
                     if let script = enableScript(for: descriptor) {
                         _ = try await session.callJavaScript(script)
                     }
                 }
+                if !store.recommendations.isEmpty { await session.syncHighlight() }
             }
             let result = try await session.callJavaScript(Self.diagnosticsScript)
             return (result as? String).map(PluginDiagnostics.report) ?? .noData
@@ -534,7 +546,7 @@ final class NakiRuntime {
         if manual { store.updateCheckResult = .available(info.version) }
     }
 
-    /// 只有已啟用的插件才熱重載；未啟用時只存值。
+    /// 設定先持久化。已啟用的插件重建下次注入內容，只有支援熱重載的才重跑當前實例。
     func setPluginSetting(id: String, key: String, value: Any) {
         settings.setPluginSettingValue(pluginId: id, key: key, value: value)
         if settings.enabledPluginIds.contains(id) { setPluginEnabled(id: id, enabled: true) }
@@ -553,17 +565,17 @@ final class NakiRuntime {
             })
     }
 
-    /// 移除插件：先熱停用（從頁面卸掉 + 清 enabledPluginIds），再刪目錄，再重掃。
-    /// 可逆——重新匯入／放檔案即可救回。刪除以掃描到的實際目錄為準（id 可能不等於目錄名）。
+    /// 以掃描時的目錄為準。檔案移除有可能被拒絕，成功後才改啟用清單及當前頁面。
     func removePlugin(id: String) {
-        if settings.enabledPluginIds.contains(id) {
-            setPluginEnabled(id: id, enabled: false)   // 熱停用（免 reload 從頁面卸掉）
-        }
         let error = pluginDescriptors.first(where: { $0.id == id })
             .map { PluginRegistry.remove(directory: $0.directory) } ?? PluginRegistry.remove(id: id)
         if let error {
             systemLog("[Plugin] 移除 \(id) 失敗：\(error)")
             store.statusMessage = L10n.text("移除插件失敗：\(error)")
+            return
+        }
+        if settings.enabledPluginIds.contains(id) {
+            setPluginEnabled(id: id, enabled: false)
         }
         rescanPlugins()
     }
@@ -627,6 +639,11 @@ extension NakiRuntime: BotResponseObserving {
         Task { [weak self] in
             await self?.session.syncHighlight()
         }
+    }
+
+    func sessionDidChange() {
+        autoRematchEngine?.cancel()
+        autoPlayEngine?.gameDidEnd()
     }
 
     /// 一局結束（`end_kyoku`）：讓引擎在自動模式下送 confirmNewRound 進下一局。

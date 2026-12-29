@@ -162,7 +162,7 @@ final class BotAvailableActionsTests: XCTestCase {
                      source: "test")
 
         let gameStore = GameStore()
-        gameStore.apply(controller: NativeBotController(), showRecommendation: true)
+        gameStore.apply(controller: NativeBotController())
 
         XCTAssertTrue(gameStore.botStatus.canDiscard)
         XCTAssertTrue(gameStore.botStatus.canRiichi)

@@ -73,27 +73,22 @@ nonisolated struct LiqiResponseRecord {
         return number == 0 ? nil : "field\(number)"
     }
 
-    /// 該方法的 error 欄位出現，代表伺服器拒絕了這個請求。
-    var hasError: Bool { errorFieldKey.map { fields[$0] != nil } ?? false }
+    /// 無 error 或可確定為 OK 才是成功。壞資料不能被當成空的 Error。
+    var hasError: Bool {
+        if fields["invalidError"] != nil { return true }
+        if let named = fields["error"] as? Int { return named != 0 }
+        guard let key = errorFieldKey, let raw = fields[key] else { return false }
+        if (raw as? String)?.isEmpty == true || (raw as? Data)?.isEmpty == true { return false }
+        return errorCode != 0
+    }
 
-    /// 伺服器回的錯誤碼（`Error.code`，Error 訊息內 field 1 的 varint）
-    ///
-    /// 通用解析把巢狀 message 轉成 base64，所以這裡要自己解一層。
-    /// 不解的話，每次排查都要人工 base64 → hex → varint——2026-08-01 那輪
-    /// 為了找出四個錯誤碼手工解了四次，而每一次都是「`sendRaw` 回 success:true
-    /// 但伺服器其實拒絕了」，肉眼完全看不出來。
-    ///
-    /// varint 一律走 `LiqiWire.decodeVarint`（全專案唯一一份），不要在這裡自己寫迴圈：
-    /// 兩份實作的溢位上限會漂開。
+    /// 通用解析將子訊息轉成 base64，專用解析保留具名的 error 數值。
     var errorCode: Int? {
-        guard let key = errorFieldKey,
-              let b64 = fields[key] as? String,
-              let data = Data(base64Encoded: b64),
-              data.count >= 2,
-              data[0] == 0x08                      // field 1, wire type 0 (varint)
-        else { return nil }
-
-        return LiqiWire.decodeVarint(data, offset: 1)?.value
+        if let named = fields["error"] as? Int { return named }
+        guard let key = errorFieldKey, let raw = fields[key] else { return nil }
+        let data = (raw as? Data) ?? (raw as? String).flatMap { Data(base64Encoded: $0) }
+        guard let data, !data.isEmpty else { return nil }
+        return LiqiWire.errorCode(data)
     }
 
     /// 已知錯誤碼的語意
@@ -109,7 +104,7 @@ nonisolated struct LiqiResponseRecord {
 
     /// 人看得懂的錯誤描述
     var errorDescription: String? {
-        guard let code = errorCode else { return nil }
+        guard let code = errorCode, code != 0 else { return nil }
         if let known = Self.knownErrors[code] {
             return "error \(code): \(known)"
         }
@@ -178,10 +173,39 @@ nonisolated final class LiqiResponseStore: @unchecked Sendable {
     private let lock = NSLock()
     private var responses: [Int: LiqiResponseRecord] = [:]
     private var responseOrder: [Int] = []
+
+    /// 快取只供診斷。實際等待以單次送出的物件身分為準，編號回捲也不共用結果。
+    final class Waiter {
+        fileprivate let method: String
+        fileprivate var reply: (record: LiqiResponseRecord, socketId: Int?)?
+        init(method: String) { self.method = method }
+    }
+    private var waiters: [Int: Waiter] = [:]
+
+    /// 必須在呼叫 JS 前登記，回應可能比 sendRaw 的回傳值先到。未等待的送出也取代舊等待。
+    func beginSend(_ msgId: UInt16, waiter: Waiter?) {
+        lock.lock()
+        defer { lock.unlock() }
+        waiters[Int(msgId)] = waiter
+    }
+
+    func finishWait(_ msgId: UInt16, waiter: Waiter) {
+        lock.lock()
+        defer { lock.unlock() }
+        if waiters[Int(msgId)] === waiter { waiters.removeValue(forKey: Int(msgId)) }
+    }
+
+    func response(for msgId: UInt16, waiter: Waiter, socketId: Int?) -> LiqiResponseRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard waiters[Int(msgId)] === waiter, let reply = waiter.reply else { return nil }
+        if let socketId, let received = reply.socketId, socketId != received { return nil }
+        return reply.record
+    }
     private var broadcastBuffer: [LiqiBroadcastRecord] = []
 
     /// 判定「這是我們自己送的」的登記來源（測試可注入獨立配發器）
-    private let allocator: LiqiMsgIdAllocator
+    let allocator: LiqiMsgIdAllocator
 
     init(allocator: LiqiMsgIdAllocator = .shared) {
         self.allocator = allocator
@@ -200,7 +224,7 @@ nonisolated final class LiqiResponseStore: @unchecked Sendable {
 
         if type == "response", let msgId = parsed["id"] as? Int,
            let id16 = UInt16(exactly: msgId), allocator.claim(id16, socketId: parsed["socketId"] as? Int) {
-            recordResponse(msgId: msgId, method: method, fields: data)
+            recordResponse(msgId: msgId, method: method, fields: data, socketId: parsed["socketId"] as? Int)
             return true
         }
 
@@ -213,14 +237,16 @@ nonisolated final class LiqiResponseStore: @unchecked Sendable {
     }
 
     /// 記錄一筆回應
-    func recordResponse(msgId: Int, method: String, fields: [String: Any]) {
+    func recordResponse(msgId: Int, method: String, fields: [String: Any], socketId: Int? = nil) {
         let record = LiqiResponseRecord(msgId: msgId, method: method,
                                         fields: fields, receivedAt: Date())
         lock.lock()
         defer { lock.unlock() }
-        if responses[msgId] == nil {
-            responseOrder.append(msgId)
+        if let waiter = waiters[msgId], waiter.method == method, waiter.reply == nil {
+            waiter.reply = (record, socketId)
         }
+        if responses[msgId] != nil { responseOrder.removeAll { $0 == msgId } }
+        responseOrder.append(msgId)
         responses[msgId] = record
         while responseOrder.count > responseLimit {
             let evicted = responseOrder.removeFirst()
@@ -282,6 +308,7 @@ nonisolated final class LiqiResponseStore: @unchecked Sendable {
     func reset() {
         lock.lock()
         defer { lock.unlock() }
+        waiters.removeAll(keepingCapacity: true)
         responses.removeAll(keepingCapacity: true)
         responseOrder.removeAll(keepingCapacity: true)
         broadcastBuffer.removeAll(keepingCapacity: true)

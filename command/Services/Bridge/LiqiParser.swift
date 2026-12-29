@@ -83,7 +83,15 @@ class LiqiParser {
     /// REQUEST 依「連線＋msgId」登記：RESPONSE 只會回到送出它的那條連線。不分連線時，
     /// 另一條連線同 msgId 的本地回應（插件送出守衛）會消耗掉這條的登記（docs/archive/plan/plugin-v2-b2.md §1.3）。
     private struct PendingKey: Hashable { let socketId: Int; let msgId: Int }
-    private var pendingRequests: [PendingKey: String] = [:]
+    private struct PendingRequest {
+        let method: String
+        let gameUUID: String?
+        let matchID: UUID?
+    }
+    private var pendingRequests: [PendingKey: PendingRequest] = [:]
+
+    /// 僅供橋接器比對本次 authGame 回覆。不把對局識別碼加進回覆、MJAI 或錄影。
+    private(set) var matchedGameUUID: String?
 
     /// 自上次 `reset()` 起，所有雀魂 socket 配不到 request 的 RESPONSE 累計。
     private(set) var unmatchedResponseCount = 0
@@ -101,6 +109,8 @@ class LiqiParser {
     /// 重置解析器狀態
     func reset() {
         pendingRequests.removeAll()
+        ObservedMatchSids.shared.cancelAwaitingGameKind()
+        matchedGameUUID = nil
         unmatchedResponseCount = 0
         faults.removeAll()
         lastEnvelopeFailure = nil
@@ -134,6 +144,7 @@ class LiqiParser {
     /// - Returns: 解析後的消息字典，包含 type, method, data 等字段
     func parse(_ data: Data, socketId: Int = 0) -> [String: Any]? {
         // 每則訊息各自結帳：呼叫端讀到的 faults 只屬於剛剛那一則
+        matchedGameUUID = nil
         faults.removeAll()
         lastEnvelopeFailure = nil
 
@@ -199,29 +210,16 @@ class LiqiParser {
     private func parseRequest(msgId: Int, method: String, payload: Data, socketId: Int) -> [String: Any]? {
         liqiLog("[LiqiParser] parseRequest msgId=\(msgId), method: \(method)")
 
-        // 記錄請求以便匹配響應
-        pendingRequests[PendingKey(socketId: socketId, msgId: msgId)] = method
-
-        // 從遊戲自己的流量學 match_sid。段位場入口已換成 startUnifiedMatch，而
-        // match_sid 是字串且 liqi.json 裡沒有任何訊息會產生它（見 ObservedMatchSids）。
-        //
-        // ⚠️ **只學遊戲自己送的**：Naki 送出的請求同樣會經過這裡，而
-        // `lobby_start_unified_match` 送的就是這個方法。不濾掉的話，一次猜錯的
-        // 嘗試值會被記成「觀察到的真值」，然後變成該工具不帶參數時的預設——
-        // 錯誤自我餵養。2026-08-09 實測踩過：連續 8 次失敗嘗試（sid "1".."18"）
-        // 全被記進觀察表。Naki 自送的以配發器登記判斷（遊戲自己的 msgId 跑久了也會進
-        // 60000+，不能看號段）；插件區段（JS 自配發，不在登記表）仍以號段排除。
+        // 在送出時決定來源，回應時登記可能已被領走。插件區段不參與學習。
+        var matchID: UUID?
         if method == LiqiSideEffectMethods.matchStart,
-           !Self.isNakiSent(msgId: msgId, socketId: socketId) {
-            let sid = parseStringField(payload, field: 1) ?? ""
-            let version = parseStringField(payload, field: 2) ?? ""
-            if !sid.isEmpty {
-                ObservedMatchSids.shared.record(sid: sid, clientVersionString: version)
-            }
+           !(Int(LiqiMsgIdAllocator.pluginRangeStart)...Int(LiqiMsgIdAllocator.pluginRangeEnd)).contains(msgId) {
+            matchID = ObservedMatchSids.shared.record(
+                sid: parseStringField(payload, field: 1) ?? "",
+                clientVersionString: parseStringField(payload, field: 2) ?? "",
+                socketId: socketId, fromNaki: Self.isNakiSent(msgId: msgId, socketId: socketId))
         }
-
-        // 取消匹配（不論誰送的）：不會再有對局開出來，別讓下一局友人房被回填成這個 sid 的人數
-        if LiqiSideEffectMethods.matchCancel.contains(method) {
+        if LiqiSideEffectMethods.matchCancel.contains(method) || LiqiSideEffectMethods.roomEntry.contains(method) {
             ObservedMatchSids.shared.cancelAwaitingGameKind()
         }
 
@@ -231,10 +229,10 @@ class LiqiParser {
             "method": method
         ]
 
-        if let parsedData = parseInnerMessage(methodName: method, data: payload) {
-            result["data"] = parsedData
-        }
-
+        let parsedData = parseInnerMessage(methodName: method, data: payload)
+        result["data"] = parsedData
+        let uuid = method == LiqiSideEffectMethods.authGame ? parsedData?["gameUuid"] as? String : nil
+        pendingRequests[PendingKey(socketId: socketId, msgId: msgId)] = PendingRequest(method: method, gameUUID: uuid, matchID: matchID)
         return result
     }
 
@@ -242,7 +240,7 @@ class LiqiParser {
         liqiLog("[LiqiParser] parseResponse socket=\(socketId) msgId=\(msgId), pending=\(pendingRequests.keys.map { "\($0.socketId):\($0.msgId)" }.sorted())")
 
         // RESPONSE 的 envelope 不帶方法名，只能靠 msgId 對回 REQUEST；對不上就沒得解。
-        guard let methodName = pendingRequests.removeValue(forKey: PendingKey(socketId: socketId, msgId: msgId)) else {
+        guard let request = pendingRequests.removeValue(forKey: PendingKey(socketId: socketId, msgId: msgId)) else {
             liqiLog("[LiqiParser] parseResponse: no pending request for msgId=\(msgId)"
                     + "，payload \(payload.count) bytes")
             // 重連後在途的回應可能成串到達：info 只報首次與 2 的冪次，fault 只記首次，避免洗版 /logs 與 recent
@@ -259,6 +257,8 @@ class LiqiParser {
             return nil
         }
 
+        let methodName = request.method
+        matchedGameUUID = request.gameUUID
         var result: [String: Any] = [
             "id": msgId,
             "socketId": socketId,
@@ -270,13 +270,11 @@ class LiqiParser {
             result["data"] = parsedData
         }
 
-        // 遊戲自己的段位場請求被拒（`Error.code` 非 0）：不會有對局開出來。空 error 或 code 0 不算被拒
-        if methodName == LiqiSideEffectMethods.matchStart, !Self.isNakiSent(msgId: msgId, socketId: socketId) {
+        if let id = request.matchID {
             let record = LiqiResponseRecord(msgId: msgId, method: methodName,
                                             fields: result["data"] as? [String: Any] ?? [:], receivedAt: Date())
-            if let code = record.errorCode, code != 0 {
-                ObservedMatchSids.shared.cancelAwaitingGameKind()
-            }
+            // 空 Error、code 0 與沒有錯誤欄位都代表沒有拒絕。
+            ObservedMatchSids.shared.matchReplied(id, accepted: !record.hasError)
         }
 
         return result
@@ -299,7 +297,12 @@ class LiqiParser {
         // 登入類訊息的 payload 帶 access_token／oauth code：trace 只記 method 與長度，
         // 不落 hex 與字串值（liqi.log 會被用戶貼去回報問題）。REQUEST 與其 RESPONSE 同一個 method 名。
         let isCredential = LiqiCredentialMethods.matches(methodName)
-        let innerBlocks = parseProtobufBlocks(data)
+        var complete = true
+        let innerBlocks = decodeProtobufBlocks(data, keepFixed: isResponse) { detail in
+            complete = false
+            liqiLog(detail)
+        }
+        if isResponse && !complete { return ["invalidError": true] }
         if !isCredential {
             liqiLog("[LiqiParser] parseInnerMessage raw: \(liqiHexPreview(data, limit: 80))")
         }
@@ -337,7 +340,7 @@ class LiqiParser {
             }
         }
 
-        if LiqiSideEffectMethods.gameSync.contains(methodName) {
+        if isResponse && LiqiSideEffectMethods.gameSync.contains(methodName) {
             return parseSyncGame(innerBlocks)
         }
 
@@ -351,8 +354,21 @@ class LiqiParser {
             return [:]
         }
 
-        // 通用解析：將塊轉換為字典
-        return blocksToDict(innerBlocks)
+        // 通用回應的 Error 一定是子訊息。固定寬度、重複欄位都不是空的 Error，
+        // 也不能讓通用字串猜測把一段剛好是 ASCII 的子訊息當作 base64。
+        var result = blocksToDict(innerBlocks)
+        if isResponse {
+            let number = LiqiResponseRecord.errorFieldNumbers[methodName] ?? 1
+            let errors = innerBlocks.filter { $0.fieldId == number }
+            if let first = errors.first {
+                if errors.count == 1 && first.wireType == 2 {
+                    result["field\(number)"] = first.data.base64EncodedString()
+                } else {
+                    result["invalidError"] = true
+                }
+            }
+        }
+        return result
     }
 
     /// 解析 ActionPrototype 消息
@@ -383,6 +399,7 @@ class LiqiParser {
 
             case 2: // name
                 if let str = block.stringValue {
+                    if !xorDecode && (block.wireType != 2 || !actionName.isEmpty || str.isEmpty) { return nil }
                     actionName = str
                     result["name"] = str
                     liqiLog("[LiqiParser] ActionPrototype name: \(str)")
@@ -391,9 +408,11 @@ class LiqiParser {
                                 fieldId: 2,
                                 byteCount: block.data.count,
                                 reason: "name 不是合法 UTF-8：\(hexPreview(block.data))")
+                    if !xorDecode { return nil }
                 }
 
             case 3: // data
+                if !xorDecode && (block.wireType != 2 || actionData != nil) { return nil }
                 actionData = block.data
                 liqiLog("[LiqiParser] ActionPrototype data (raw): \(liqiHexPreview(block.data, limit: 40))")
 
@@ -448,7 +467,20 @@ class LiqiParser {
                     + "\(liqiHexPreview(decodedData, limit: 50))")
         }
 
-        let actionBlocks = parseProtobufBlocks(decodedData)
+        let settlement = actionName == "ActionHule" || actionName == "ActionLiuJu"
+        var complete = true
+        let actionBlocks = decodeProtobufBlocks(decodedData, keepFixed: settlement) { issue in
+            liqiLog(issue)
+            complete = false
+        }
+        // 同步重播缺一段就不能套用前半段。即時結算仍要通知局末。
+        if !xorDecode && !complete { return nil }
+        if settlement && !complete {
+            // 仍然結束本局，但不能拿截斷的資料確認本人的動作。
+            recordFault(site: "ActionPrototype.data", fieldId: 3, byteCount: data.count, reason: "結算資料不完整")
+            result["data"] = [String: Any]()
+            return result
+        }
         liqiLog("[LiqiParser] ActionPrototype parsed \(actionBlocks.count) action blocks")
 
         result["data"] = parseActionData(name: actionName, blocks: actionBlocks)
@@ -476,6 +508,14 @@ class LiqiParser {
             result["type"] = "no_tile"
         case "ActionLiuJu":
             result["type"] = "liu_ju"
+            // 只有九種九牌有宣告者。四風連打等也可能明寫 seat=0。
+            guard settlementValue(blocks, field: 1) == 1 else { break }
+            let tiles = blocks.filter { $0.fieldId == 4 }
+            let hasHand = !tiles.isEmpty && tiles.allSatisfy(isSettlementTile)
+            if let seat = settlementValue(blocks, field: 3, defaultValue: hasHand ? 0 : nil),
+               (0...3).contains(seat) {
+                result["seat"] = seat
+            }
         case "ActionBaBei":
             result = parseActionBaBei(blocks)
         default:
@@ -671,16 +711,21 @@ class LiqiParser {
                     tiles.append(tile)
                     liqiLog("[LiqiParser] ChiPengGang tile: \(tile)")
                 } else {
+                    result["invalidMeld"] = true
                     recordFault(site: "ActionChiPengGang.tiles",
                                 fieldId: 3,
                                 byteCount: block.data.count,
                                 reason: "不是合法的牌字串：\(hexPreview(block.data))")
                 }
             case 4: // froms（repeated uint32；packed 與逐筆都要接住並累積）
+                // 空的 packed repeated 欄位等同沒有來源。非空但解碼失敗則不可當成缺席。
+                if block.wireType == 2 && block.data.isEmpty { continue }
                 if let parsed = parseRepeatedVarintField(block,
                                                          site: "ActionChiPengGang.froms",
                                                          fieldId: 4) {
                     froms.append(contentsOf: parsed)
+                } else {
+                    result["invalidMeld"] = true
                 }
             case 6: // operation (OptionalOperationList)
                 result["operation"] = parseOperation(block.data)
@@ -710,6 +755,8 @@ class LiqiParser {
                 if let tile = block.stringValue { result["tiles"] = tile }
             case 4: // operation（liqi.json ActionAnGangAddGang：operation 是 field 4）
                 result["operation"] = parseOperation(block.data)
+            case 6:
+                appendDora(block, to: &result)
             default:
                 break
             }
@@ -776,6 +823,18 @@ class LiqiParser {
         return result
     }
 
+    /// 只在欄位確實省略時才套用 proto3 預設值，重複或型別錯誤都不能確認動作。
+    private func settlementValue(_ blocks: [ProtobufBlock], field: Int, defaultValue: Int? = nil) -> Int? {
+        let values = blocks.filter { $0.fieldId == field }
+        guard let block = values.first else { return defaultValue }
+        guard values.count == 1, block.wireType == 0 else { return nil }
+        return parseVarint(block.data, offset: 0)?.value
+    }
+
+    private func isSettlementTile(_ block: ProtobufBlock) -> Bool {
+        block.wireType == 2 && block.stringValue.flatMap { LiqiTile.mjai(fromMajsoul: $0) } != nil
+    }
+
     /// 解析單筆 `HuleInfo`（欄位編號依 `docs/protocol/liqi.json` 的 `.lq.HuleInfo`）
     ///
     /// 只取「事後看得懂這局怎麼結束」需要的欄位；`fans`（FanInfo）等巢狀結構暫不展開。
@@ -786,7 +845,9 @@ class LiqiParser {
         var doras: [String] = []
         var liDoras: [String] = []
 
-        for block in parseProtobufBlocks(data) {
+        var complete = true
+        let blocks = decodeProtobufBlocks(data, keepFixed: true) { _ in complete = false }
+        for block in blocks {
             switch block.fieldId {
             case 1: // hand（repeated string）
                 if let tile = block.stringValue { hand.append(tile) }
@@ -794,10 +855,6 @@ class LiqiParser {
                 if let str = block.stringValue { ming.append(str) }
             case 3: // hu_tile
                 if let tile = block.stringValue { info["huTile"] = tile }
-            case 4: // seat
-                if let (v, _) = parseVarint(block.data, offset: 0) { info["seat"] = v }
-            case 5: // zimo
-                if let (v, _) = parseVarint(block.data, offset: 0) { info["zimo"] = v != 0 }
             case 6: // qinjia（是否親家）
                 if let (v, _) = parseVarint(block.data, offset: 0) { info["qinjia"] = v != 0 }
             case 7: // liqi
@@ -832,12 +889,18 @@ class LiqiParser {
         if !doras.isEmpty { info["doras"] = doras }
         if !liDoras.isEmpty { info["liDoras"] = liDoras }
 
-        // 座位是這筆和牌最基本的識別；沒有它整筆沒有意義（誰和的都不知道）
-        if info["seat"] == nil {
-            recordFault(site: "HuleInfo.seat",
-                        fieldId: 4,
-                        byteCount: data.count,
-                        reason: "和牌詳情缺少 seat：\(hexPreview(data))")
+        // seat=0 經常省略。至少有一張合法和牌張才能區分它和空的 HuleInfo。
+        let winningTiles = blocks.filter { $0.fieldId == 3 }
+        let hasTile = winningTiles.count == 1 && winningTiles.allSatisfy(isSettlementTile)
+        if complete, winningTiles.isEmpty || hasTile,
+           let seat = settlementValue(blocks, field: 4, defaultValue: hasTile ? 0 : nil),
+           (0...3).contains(seat),
+           let zimo = settlementValue(blocks, field: 5, defaultValue: 0), (0...1).contains(zimo) {
+            info["seat"] = seat
+            if blocks.contains(where: { $0.fieldId == 5 }) { info["zimo"] = zimo == 1 }
+        } else {
+            recordFault(site: "HuleInfo.seat", fieldId: 4, byteCount: data.count,
+                        reason: "無法辨認和牌者或和牌方式：\(hexPreview(data))")
         }
 
         return info
@@ -852,6 +915,8 @@ class LiqiParser {
                 result["seat"] = varintOrInvalid(block, site: "ActionBaBei.seat", fieldId: 1)
             case 4: // operation（liqi.json ActionBaBei：operation 是 field 4）
                 result["operation"] = parseOperation(block.data)
+            case 6:
+                appendDora(block, to: &result)
             case 9: // moqie
                 if let (v, _) = parseVarint(block.data, offset: 0) { result["moqie"] = v != 0 }
             default:
@@ -871,6 +936,7 @@ class LiqiParser {
         var result: [String: Any] = [:]
         var seatList: [Int] = []
         var seatListFailed = false
+        var playersValid = true
         var players: [[String: Any]] = []  // PlayerGameView（順序即座位順序）
 
         liqiLog("[LiqiParser] parseAuthGameResponse: \(blocks.count) blocks")
@@ -880,14 +946,21 @@ class LiqiParser {
 
             switch block.fieldId {
             case 1: // error（.lq.Error：1=code）
-                result["error"] = parseErrorCode(block.data)
+                readError(block, into: &result)
             case 2: // players (repeated PlayerGameView) - 每個玩家依座位順序排列
-                players.append(parsePlayerGameView(block.data))
+                if let player = parsePlayerGameView(block) {
+                    players.append(player)
+                } else {
+                    // 不完整的玩家清單不能拿來排座位。獨立的 seat_list 仍可使用。
+                    playersValid = false
+                }
             case 3: // seat_list（repeated uint32）— ⭐ 座位的權威來源
                 // seatList[座位] = accountId；自家座位 = seatList.firstIndex(of: accountId)
+                if block.wireType == 2 && block.data.isEmpty { continue }
                 if let parsed = parseRepeatedVarintField(block,
                                                          site: "ResAuthGame.seat_list",
-                                                         fieldId: 3) {
+                                                         fieldId: 3),
+                   parsed.allSatisfy({ UInt32(exactly: $0) != nil }) {
                     seatList.append(contentsOf: parsed)
                 } else {
                     seatListFailed = true
@@ -901,7 +974,7 @@ class LiqiParser {
             }
         }
 
-        if !players.isEmpty { result["players"] = players }
+        if playersValid && !players.isEmpty { result["players"] = players }
 
         // seatList 的來源要**標在結果裡**：field 3 是 schema 說的權威來源（exact）；
         // 拿 players 的順序頂替只是「通常也對」（heuristic）。舊版兩者都寫進同一個
@@ -910,9 +983,10 @@ class LiqiParser {
             result["seatList"] = seatList
             result["seatListConfidence"] = LiqiParseConfidence.exact.rawValue
             liqiLog("[LiqiParser] ⭐ seatList（field 3, exact）: \(seatList)")
-        } else if result["error"] == nil {
-            let accountIds = players.compactMap { $0["accountId"] as? Int }
-            if !accountIds.isEmpty {
+        } else if result["invalidError"] == nil && (result["error"] as? Int ?? 0) == 0 {
+            // proto3 省略零值仍佔一席。compactMap 會把四麻變三麻，後方座位跟著移動。
+            let accountIds = players.map { $0["accountId"] as? Int ?? 0 }
+            if !seatListFailed && playersValid && !accountIds.isEmpty {
                 result["seatList"] = accountIds
                 result["seatListConfidence"] = LiqiParseConfidence.heuristic.rawValue
                 recordFault(site: "ResAuthGame.seat_list",
@@ -923,7 +997,7 @@ class LiqiParser {
                 recordFault(site: "ResAuthGame.seat_list",
                             fieldId: 3,
                             byteCount: 0,
-                            reason: "沒有 seat_list，也沒有可用的 players（blocks=\(blocks.count)）")
+                            reason: "沒有可用的座位表或玩家順序（blocks=\(blocks.count)）")
             }
         }
 
@@ -931,16 +1005,17 @@ class LiqiParser {
     }
 
     /// 解析單筆 `PlayerGameView`（liqi.json：1=account_id, 4=nickname）
-    private func parsePlayerGameView(_ data: Data) -> [String: Any] {
+    private func parsePlayerGameView(_ message: ProtobufBlock) -> [String: Any]? {
+        guard let fields = completeFields(message) else { return nil }
         var player: [String: Any] = [:]
 
-        for block in parseProtobufBlocks(data) {
+        for block in fields {
             switch block.fieldId {
             case 1: // account_id
-                if let (accountId, _) = parseVarint(block.data, offset: 0) {
-                    player["accountId"] = accountId
-                    liqiLog("[LiqiParser] PlayerGameView accountId: \(accountId)")
-                }
+                guard player["accountId"] == nil, block.wireType == 0,
+                      let (accountId, _) = parseVarint(block.data, offset: 0),
+                      UInt32(exactly: accountId) != nil else { return nil }
+                player["accountId"] = accountId
             case 4: // nickname
                 if let name = block.stringValue { player["nickname"] = name }
             default:
@@ -1055,9 +1130,17 @@ class LiqiParser {
 
     // MARK: - Login Response
 
-    private func parseErrorCode(_ data: Data) -> Int {
-        parseProtobufBlocks(data).first { $0.fieldId == 1 }
-            .flatMap { parseVarint($0.data, offset: 0)?.0 } ?? 0
+    private func readError(_ block: ProtobufBlock, into result: inout [String: Any]) {
+        guard block.wireType == 2, result["error"] == nil, let code = LiqiWire.errorCode(block.data) else {
+            result["invalidError"] = true
+            return
+        }
+        result["error"] = code
+    }
+
+    /// 前一場未回覆的同步請求不能在下一場補發局首或終局。
+    func discardPendingGameSync() {
+        pendingRequests = pendingRequests.filter { !LiqiSideEffectMethods.gameSync.contains($0.value.method) }
     }
 
     private func parseLoginResponse(_ blocks: [ProtobufBlock]) -> [String: Any]? {
@@ -1070,7 +1153,7 @@ class LiqiParser {
 
             switch block.fieldId {
             case 1: // error（.lq.Error：1=code）
-                result["error"] = parseErrorCode(block.data)
+                readError(block, into: &result)
             case 2: // account_id (直接的帳號 ID)
                 if let v = loginAccountId(block) {
                     result["accountId"] = v
@@ -1136,6 +1219,17 @@ class LiqiParser {
 
     // MARK: - Sync Game
 
+    /// 座位及重連資料必須完整。一般診斷用的解碼器會保留前綴，這裡不能沿用。
+    private func completeFields(_ block: ProtobufBlock) -> [ProtobufBlock]? {
+        guard block.wireType == 2 else { return nil }
+        var valid = true
+        let fields = decodeProtobufBlocks(block.data, keepFixed: true) { detail in
+            liqiLog(detail)
+            valid = false
+        }
+        return valid ? fields : nil
+    }
+
     private func parseSyncGame(_ blocks: [ProtobufBlock]) -> [String: Any]? {
         var result: [String: Any] = [:]
 
@@ -1146,13 +1240,20 @@ class LiqiParser {
 
             switch block.fieldId {
             case 1: // error
-                break
+                readError(block, into: &result)
             case 2: // is_end
-                if let (v, _) = parseVarint(block.data, offset: 0) { result["isEnd"] = v != 0 }
+                if block.wireType == 0, let (v, _) = parseVarint(block.data, offset: 0), v <= 1 {
+                    result["isEnd"] = v == 1
+                } else {
+                    result["invalidError"] = true
+                }
             case 3: // step
                 if let (v, _) = parseVarint(block.data, offset: 0) { result["step"] = v }
             case 4: // game_restore (GameRestore message)
-                let gameRestoreBlocks = parseProtobufBlocks(block.data)
+                guard result["gameRestore"] == nil, let gameRestoreBlocks = completeFields(block) else {
+                    result["gameRestore"] = ["invalidRestore": true]
+                    continue
+                }
                 liqiLog("[LiqiParser] syncGame game_restore: \(gameRestoreBlocks.count) blocks")
                 result["gameRestore"] = parseGameRestore(gameRestoreBlocks)
             default:
@@ -1184,17 +1285,22 @@ class LiqiParser {
 
             switch block.fieldId {
             case 1: // snapshot (GameSnapshot)
-                let stateBlocks = parseProtobufBlocks(block.data)
+                guard result["gameState"] == nil, let stateBlocks = completeFields(block) else {
+                    result["invalidSnapshot"] = true
+                    continue
+                }
                 result["gameState"] = parseGameStateProto(stateBlocks)
             case 2: // actions (repeated ActionPrototype)
                 // 每個 field 2 block 包含一個 ActionPrototype
                 // repeated 字段會有多個 field 2 blocks
                 // 重要：gameRestore 中的 actions 不需要 XOR 解碼！
-                let innerBlocks = parseProtobufBlocks(block.data)
-                if let actionData = parseActionPrototype(innerBlocks, xorDecode: false) {
-                    liqiLog("[LiqiParser] gameRestore parsed action: \(actionData["name"] ?? "unknown")")
-                    actions.append(actionData)
+                guard let innerBlocks = completeFields(block),
+                      let actionData = parseActionPrototype(innerBlocks, xorDecode: false) else {
+                    result["invalidRestore"] = true
+                    continue
                 }
+                liqiLog("[LiqiParser] gameRestore parsed action: \(actionData["name"] ?? "unknown")")
+                actions.append(actionData)
             case 4: // game_state
                 if let (v, _) = parseVarint(block.data, offset: 0) {
                     result["game_state"] = v
@@ -1227,6 +1333,10 @@ class LiqiParser {
         var hands: [String] = []
         var doras: [String] = []
         var scores: [Int] = []
+        var mings: [[String: Any]] = []
+        var rivers: [[String]] = []
+        var riichi: [Int] = []
+        var player = 0
 
         for block in blocks {
             switch block.fieldId {
@@ -1237,13 +1347,14 @@ class LiqiParser {
             case 3: // ben
                 if let (v, _) = parseVarint(block.data, offset: 0) { result["ben"] = v }
             case 4: // index_player
-                if let (v, _) = parseVarint(block.data, offset: 0) { result["indexPlayer"] = v }
+                result["indexPlayer"] = varintOrInvalid(block, site: "GameSnapshot.index_player", fieldId: 4)
             case 5: // left_tile_count
-                if let (v, _) = parseVarint(block.data, offset: 0) { result["leftTileCount"] = v }
+                result["leftTileCount"] = varintOrInvalid(block, site: "GameSnapshot.left_tile_count", fieldId: 5)
             case 6: // hands（repeated string：自家手牌，一個 block 一張）
                 if let tile = block.stringValue, isTileString(tile) {
                     hands.append(tile)
                 } else {
+                    result["invalidHand"] = true
                     recordFault(site: "GameSnapshot.hands",
                                 fieldId: 6,
                                 byteCount: block.data.count,
@@ -1261,11 +1372,47 @@ class LiqiParser {
             case 8: // liqibang
                 if let (v, _) = parseVarint(block.data, offset: 0) { result["liqibang"] = v }
             case 9: // players（repeated PlayerSnapshot；score 是 field 1）
-                if let score = parsePlayerSnapshotScore(block.data) {
-                    scores.append(score)
+                guard let fields = completeFields(block) else {
+                    result["invalidHistory"] = true
+                    player += 1
+                    continue
                 }
+                if let score = parsePlayerSnapshotScore(fields, data: block.data) {
+                    scores.append(score)
+                } else {
+                    result["invalidScore"] = true
+                }
+                // 只保留各家自己的牌河順序，沒有足夠資訊把它們交錯成完整事件流。
+                let discards = fields.filter { $0.fieldId == 4 }
+                let river = discards.compactMap { field -> String? in
+                    guard field.wireType == 2, let tile = field.stringValue else { return nil }
+                    return LiqiTile.mjai(fromMajsoul: tile)
+                }
+                if river.count != discards.count { result["invalidHistory"] = true }
+                rivers.append(river)
+                // liqiposition 是 int32。只有在河內的正值可確定已宣言；
+                // 0、缺席與 -1 不推測索引，也不據此合成一張立直宣言牌。
+                if let position = fields.last(where: { $0.fieldId == 2 }) {
+                    if position.wireType == 0,
+                       let (value, _) = LiqiWire.decodeSignedVarint(position.data, offset: 0),
+                       Int32(exactly: value) != nil {
+                        if value > 0 && value <= river.count { riichi.append(player) }
+                    } else {
+                        result["invalidHistory"] = true
+                    }
+                }
+                for meld in fields where meld.fieldId == 5 {
+                    if let entry = parseSnapshotMeld(meld, actor: player) {
+                        mings.append(entry)
+                    } else {
+                        result["invalidMeld"] = true
+                    }
+                }
+                player += 1
             case 10: // zhenting
-                if let (v, _) = parseVarint(block.data, offset: 0) { result["zhenting"] = v != 0 }
+                let flag = varintOrInvalid(block, site: "GameSnapshot.zhenting", fieldId: 10)
+                if flag == 0 || flag == 1 { result["zhenting"] = flag == 1 }
+                else { result["invalidHistory"] = true }
             default:
                 break
             }
@@ -1274,17 +1421,46 @@ class LiqiParser {
         // 手牌／寶牌用 `MajsoulBridge` 既有的 key 名，避免呼叫端跟著改
         result["tiles"] = hands
         result["doras"] = doras
-        if !scores.isEmpty { result["scores"] = scores }
+        if !scores.isEmpty, result["invalidScore"] == nil { result["scores"] = scores }
+        result["rivers"] = rivers
+        result["riichiSeats"] = riichi
+        if !mings.isEmpty { result["mings"] = mings }
 
         return result
+    }
+
+    /// GameSnapshot.PlayerSnapshot.mings = 5，Fulu 內的 tile、from 按索引對齊。
+    /// 任一欄位解碼失敗不能只丟掉一張，否則會把來源座位配給別張牌。
+    private func parseSnapshotMeld(_ block: ProtobufBlock, actor: Int) -> [String: Any]? {
+        guard let fields = completeFields(block) else { return nil }
+        var type = 0
+        var tiles: [String] = []
+        var froms: [Int] = []
+        for field in fields {
+            switch field.fieldId {
+            case 1:
+                type = varintOrInvalid(field, site: "GameSnapshot.mings.type", fieldId: 1)
+            case 2:
+                guard field.wireType == 2, let tile = field.stringValue,
+                      LiqiTile.mjai(fromMajsoul: tile) != nil else { return nil }
+                tiles.append(tile)
+            case 3:
+                guard let seats = parseRepeatedVarintField(field, site: "GameSnapshot.mings.from", fieldId: 3)
+                else { return nil }
+                froms.append(contentsOf: seats)
+            default: break
+            }
+        }
+        guard (3...4).contains(tiles.count), tiles.count == froms.count else { return nil }
+        return ["seat": actor, "type": type, "tiles": tiles, "froms": froms]
     }
 
     /// 從 `PlayerSnapshot` 取點數（liqi.json `.lq.GameSnapshot.PlayerSnapshot`：1=score int32）
     ///
     /// proto3 預設值不上線：score 為 0 時欄位會被省略（代理重新序列化同理），缺席解讀為 0；
     /// 只有型別錯誤或超出 int32 才算失敗。
-    private func parsePlayerSnapshotScore(_ data: Data) -> Int? {
-        guard let block = parseProtobufBlocks(data).last(where: { $0.fieldId == 1 }) else { return 0 }
+    private func parsePlayerSnapshotScore(_ fields: [ProtobufBlock], data: Data) -> Int? {
+        guard let block = fields.last(where: { $0.fieldId == 1 }) else { return 0 }
 
         if block.wireType == 0,
            let (score, _) = LiqiWire.decodeSignedVarint(block.data, offset: 0),
@@ -1310,7 +1486,7 @@ class LiqiParser {
         return -1
     }
 
-    /// repeated `doras` 逐 block 累積（NewRound／DealTile／DiscardTile 共用）
+    /// repeated `doras` 逐 block 累積（開局、摸打、暗加槓、拔北共用）
     private func appendDora(_ block: ProtobufBlock, to result: inout [String: Any]) {
         guard let tile = block.stringValue else { return }
         result["doras"] = (result["doras"] as? [String] ?? []) + [tile]

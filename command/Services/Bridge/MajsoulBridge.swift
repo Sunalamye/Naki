@@ -20,10 +20,59 @@ import MortalSwift
 private let BAKAZE_NAMES = ["E", "S", "W", "N"]
 
 /// MJAI event 字典裡 Naki 自己附加的 key（非 MJAI 協定欄位）。
-enum MJAIEventKey {
+nonisolated enum MJAIEventKey {
     /// 產生這個 event 的那批 oplist 的 sequence（`UInt64`）。
     /// 讓「推薦」能綁定「它所根據的那批決策機會」，避免用舊推薦回應新 oplist。
     static let oplistSequence = "__nakiOplistSequence"
+    static let resumesGame = "__nakiResumesGame"
+    /// 純快照的副露已從手牌扣除，也沒有當時的操作權與完整牌序。
+    static let fromSnapshot = "__nakiFromSnapshot"
+    static let snapshotConsumed = "__nakiSnapshotConsumed"
+    static let snapshotState = "__nakiSnapshotState"
+}
+
+/// 純快照提供的局中事實。只存絕對座位和 MJAI 牌名，JSONL 可讀回，雲端不傳。
+/// 這些資訊不包含逐巡時序、摸切或操作授權。
+nonisolated struct RoundSnapshot: Sendable {
+    let turn: Int
+    let tilesLeft: Int?
+    let furiten: Bool
+    let rivers: [[String]]
+    let riichi: [Int]
+
+    init?(_ raw: [String: Any], players: Int) {
+        guard players == 3 || players == 4,
+              let turn = raw["indexPlayer"] as? Int, (0..<players).contains(turn),
+              let rivers = raw["rivers"] as? [[String]], rivers.count == players,
+              rivers.allSatisfy({ $0.count <= 70 && $0.allSatisfy { LiqiTile.majsoul(fromMJAI: $0) != nil } }),
+              let riichi = raw["riichiSeats"] as? [Int], Set(riichi).count == riichi.count,
+              riichi.allSatisfy({ rivers.indices.contains($0) && !rivers[$0].isEmpty }),
+              let furiten = raw["zhenting"] as? Bool else { return nil }
+        let left = raw["leftTileCount"] as? Int
+        if raw["leftTileCount"] != nil {
+            guard let left, (0...(players == 3 ? 55 : 70)).contains(left) else { return nil }
+        }
+        self.turn = turn
+        self.tilesLeft = left
+        self.furiten = furiten
+        self.rivers = rivers
+        self.riichi = riichi
+    }
+
+    var dictionary: [String: Any] {
+        var value: [String: Any] = ["indexPlayer": turn, "zhenting": furiten,
+                                    "rivers": rivers, "riichiSeats": riichi]
+        value["leftTileCount"] = tilesLeft
+        return value
+    }
+
+    static func read(_ event: [String: Any], players: Int) throws -> Self? {
+        guard event[MJAIEventKey.snapshotState] != nil else { return nil } // 舊錄影
+        guard event["type"] as? String == "start_kyoku", event[MJAIEventKey.fromSnapshot] as? Bool == true,
+              let raw = event[MJAIEventKey.snapshotState] as? [String: Any],
+              let value = Self(raw, players: players) else { throw NativeBotError.invalidEvent }
+        return value
+    }
 }
 
 // MARK: - MajsoulBridge
@@ -62,11 +111,11 @@ class MajsoulBridge {
     /// 座位號
     private var seat: Int = 0
 
-    /// 最後打牌的玩家
-    private var lastDiscard: Int? = nil
+    /// 只有緊接在捨牌之後的吃碰槓可以使用這筆資料，赤五必須精確對應。
+    private var lastDiscard: (actor: Int, tile: String)?
 
-    /// 已知的寶牌指示牌
-    private var doras: [String] = []
+    // 已收的清單包含尚未翻出的牌，累計清單重送時不能再排一次。
+    private var kanDoras = KanDoras()
 
     /// 是否為三麻
     private var is3P: Bool = false
@@ -82,20 +131,42 @@ class MajsoulBridge {
     /// 本局已發出的碰（pai＋consumed 共三張，含赤五與否），加槓時據此查原碰的牌
     private var ponMelds: [(actor: Int, tiles: [String])] = []
 
-    /// 是否已收到過 authGame（用於判斷是否需要發送 start_game）
-    private var hasReceivedAuthGame: Bool = false
+    // 離線解析可以沒有 authGame。已知授權失敗時，不可沿用前一場的座位或預設東家。
+    private enum SeatBinding { case unknown, bound, rejected }
+    private var seatBinding = SeatBinding.unknown
+
+    /// 換連線仍可能是同一場。只有確定對局、帳號、座位與人數都相同才重用歷史。
+    private struct GameIdentity: Equatable {
+        let uuid: String
+        let accountId: Int
+        let seat: Int
+        let is3P: Bool
+    }
+    private var activeGame: GameIdentity?
 
     /// 本局的 start_kyoku 被 blocking fault 擋下。
     ///
     /// 此時 bot 還留著**上一局**的狀態；後續牌局內事件照常轉給它，推薦就是拿舊牌況推出來的，
     /// 畫面上看起來完全正常。所以擋住期間不發牌局內事件，直到下一次 start_kyoku／start_game
-    /// 成功。oplist 不受影響（伺服器授權的和牌仍要能送出）。
+    /// 成功。僅保留已確認座位的伺服器和牌授權。
     private var roundBlocked = false
+
+    /// 局首已到但牌況無法建立。只通知局間控制，不產生能進入錄影或模型的假 MJAI。
+    var onBlockedRoundStart: (() -> Void)?
 
     // MARK: - Public Methods
 
+    private func resetRound() {
+        lastDiscard = nil
+        kanDoras = KanDoras()
+        ponMelds = []
+        pendingReachAccepted = nil
+        operations.clear()
+    }
+
     /// 重置橋接器狀態（保留 accountId 與 seat／is3P）
     func reset() {
+        SelfActionEchoTracker.shared.invalidate()
         liqiParser.reset()
         // 注意：不重置 accountId，因為它在整個遊戲會話中應該保持不變
         // accountId 只在登入時設置
@@ -107,21 +178,20 @@ class MajsoulBridge {
         // 本地模型狀態壞掉（退化成摸切）、雲端伺服器整局 422 拒收。
         // 換帳號／換對局的歸零由 fullReset()（頁面重載）與 authGame
         // （重新推導座位）負責，不靠這裡。
-        lastDiscard = nil
-        doras = []
-        ponMelds = []
-        pendingReachAccepted = nil
+        resetRound()
+        lastParsed = nil
         syncing = false
-        hasReceivedAuthGame = false
-        roundBlocked = false
-        operations.clear()
-        bridgeLog("[MajsoulBridge] 重置 (accountId 已保留: \(accountId), seat 已保留: \(seat))")
+        // 連上 Socket 並不代表已拿到有效局面。等成功還原或開局才解除封鎖。
+        bridgeLog("[MajsoulBridge] 局中重連，保留身分與座位")
     }
 
     /// 完整重置橋接器狀態（包括 accountId，用於頁面重新載入）
     func fullReset() {
         reset()
         accountId = 0
+        seatBinding = .unknown
+        activeGame = nil
+        roundBlocked = false
         seat = 0
         is3P = false
         LiqiResponseStore.shared.reset()
@@ -262,11 +332,12 @@ class MajsoulBridge {
 
         let msgType = msg["type"] as? String ?? ""
         let msgData = msg["data"] as? [String: Any] ?? [:]
+        let responseOK = msgData["invalidError"] == nil && (msgData["error"] as? Int ?? 0) == 0
 
         var results: [[String: Any]] = []
 
         // 處理登入響應 - 獲取帳號 ID
-        if LiqiSideEffectMethods.loginResponses.contains(method) && msgType == "response" {
+        if LiqiSideEffectMethods.loginResponses.contains(method) && msgType == "response" && responseOK {
             bridgeLog("[MajsoulBridge] 偵測到登入回應: \(method)")
             bridgeLog("[MajsoulBridge] 登入資料鍵: \(msgData.keys)")
 
@@ -287,8 +358,22 @@ class MajsoulBridge {
             bridgeLog("[MajsoulBridge] 目前 accountId: \(accountId)")
             bridgeLog("[MajsoulBridge] authGame 資料鍵: \(msgData.keys)")
 
-            hasReceivedAuthGame = true  // 標記已收到 authGame
+            SelfActionEchoTracker.shared.invalidate()
+            resetRound()
+            seatBinding = .rejected
+            defer {
+                // 這次未辨認出本家就放棄回填，不能由另一場的開局補上桌型。
+                if seatBinding == .rejected { ObservedMatchSids.shared.cancelAwaitingGameKind() }
+            }
 
+            guard responseOK else {
+                if let code = msgData["error"] as? Int {
+                    bridgeLog("[MajsoulBridge] 伺服器拒絕 authGame，code \(code)")
+                } else {
+                    recordBlockingFault(site: "ResAuthGame.error", fieldId: 1, reason: "無法確認 authGame 回應")
+                }
+                return nil
+            }
             if let seatList = msgData["seatList"] as? [Int] {
                 bridgeLog("[MajsoulBridge] 座位列表: \(seatList)")
                 is3P = seatList.count == 3
@@ -302,7 +387,9 @@ class MajsoulBridge {
                              + "座位可能是錯的：\(seatList)")
                 }
 
-                if let index = seatList.firstIndex(of: accountId) {
+                if accountId > 0, (3...4).contains(seatList.count),
+                   let index = seatList.firstIndex(of: accountId), seatList.lastIndex(of: accountId) == index {
+                    seatBinding = .bound
                     seat = index
                     bridgeLog("[MajsoulBridge] 找到座位索引: \(seat)")
 
@@ -322,29 +409,31 @@ class MajsoulBridge {
 
                     // 帶上三麻旗標（bridge 由 seatList.count 判斷），供下游建立對應 bot
                     roundBlocked = false
-                    results.append([
-                        "type": "start_game",
-                        "id": seat,
-                        "is3P": is3P,
-                        "names": names
-                    ])
+                    var opening: [String: Any] = [
+                        "type": "start_game", "id": seat, "is3P": is3P, "names": names
+                    ]
+                    if let uuid = liqiParser.matchedGameUUID, !uuid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let game = GameIdentity(uuid: uuid, accountId: accountId, seat: seat, is3P: is3P)
+                        if game == activeGame { opening[MJAIEventKey.resumesGame] = true }
+                        activeGame = game
+                    } else {
+                        activeGame = nil
+                    }
+                    // 和排隊請求同在解析端依序處理。若等 FIFO 消費時才回填，可能寫入下一筆排隊。
+                    if opening[MJAIEventKey.resumesGame] as? Bool == true {
+                        ObservedMatchSids.shared.cancelAwaitingGameKind()
+                    } else {
+                        liqiParser.discardPendingGameSync()
+                        ObservedMatchSids.shared.gameDidStart(is3P: is3P)
+                    }
+                    results.append(opening)
 
                     // 這一局的前提（座位）拿到了 → 只收掉座位系列的常駐錯誤
                     faultState.clearBlocking(matchingSitePrefixes: ["ResAuthGame"])
                 } else {
-                    // 找不到 accountId → 不發 start_game（不靜默預設座位 0），
-                    // 避免上層以錯誤座位建立 bot。記錄 accountId 與 seatList 供診斷。
-                    bridgeLog("[MajsoulBridge] ERROR: accountId \(accountId) 在 seatList \(seatList) 中找不到! 不發送 start_game，避免以錯座位建立 bot。")
-                    // 不發 start_game 代表**整局都不會工作**（沒有 bot、沒有推薦、
-                    // 沒有自動打牌），這種狀態不能只留在 log 裡。
-                    recordBlockingFault(site: "ResAuthGame.seat_list",
-                                        fieldId: 3,
-                                        reason: "accountId \(accountId) 不在 seatList \(seatList) 中，"
-                                            + "無法決定自家座位 → 不建立 Bot")
+                    recordBlockingFault(site: "ResAuthGame.seat_list", fieldId: 3,
+                                        reason: "座位數不符或無法唯一決定自家座位（\(seatList.count) 家）→ 不建立 Bot")
                 }
-            } else if let code = msgData["error"] as? Int {
-                // 沒有 seatList 且帶 error：伺服器拒絕（例如對局已結束後的重送），不是協定漂移，不掛 blocking fault
-                bridgeLog("[MajsoulBridge] 伺服器拒絕 authGame，code \(code)")
             } else {
                 // 只 log 一行不夠：start_game 不發、整局靜默不工作，
                 // 畫面上完全看不出來（側欄仍顯示「已連線」）。
@@ -357,7 +446,7 @@ class MajsoulBridge {
         }
 
         // 處理遊戲動作
-        if method == LiqiSideEffectMethods.actionPrototype {
+        if method == LiqiSideEffectMethods.actionPrototype, seatBinding != .rejected {
             if let name = msgData["name"] as? String,
                let actionData = msgData["data"] as? [String: Any] {
                 if let events = parseAction(name: name, data: actionData) {
@@ -368,8 +457,11 @@ class MajsoulBridge {
 
         // 處理遊戲同步（活動模式、斷線重連等）
         // 重要：只處理 gameRestore.actions，不發送額外的 start_game（與 Akagi 行為一致）
-        if LiqiSideEffectMethods.gameSync.contains(method) {
-            bridgeLog("[MajsoulBridge] 偵測到 syncGame/enterGame, hasReceivedAuthGame=\(hasReceivedAuthGame)")
+        let isSync = msgType == "response" && LiqiSideEffectMethods.gameSync.contains(method)
+        if isSync && !responseOK { return nil }
+        let endedDuringSync = isSync && msgData["isEnd"] as? Bool == true
+        if isSync, !endedDuringSync, seatBinding != .rejected {
+            bridgeLog("[MajsoulBridge] 偵測到 syncGame/enterGame, seatBinding=\(seatBinding)")
             syncing = true
             if let gameRestore = msgData["gameRestore"] as? [String: Any] {
                 if let events = parseSyncGameRestore(gameRestore) {
@@ -380,7 +472,12 @@ class MajsoulBridge {
         }
 
         // 處理遊戲結束
-        if LiqiSideEffectMethods.gameEnd.contains(method) {
+        if (endedDuringSync || LiqiSideEffectMethods.gameEnd.contains(method)), seatBinding == .bound {
+            liqiParser.discardPendingGameSync()
+            activeGame = nil
+            resetRound()
+            // 牌局結束後的遲到封包不可重建操作表。下一場由 authGame 重新綁定。
+            seatBinding = .rejected
             results.append(["type": "end_game"])
         }
 
@@ -393,12 +490,12 @@ class MajsoulBridge {
 
         bridgeLog("[MajsoulBridge] 解析動作: name=\(name)")
 
-        // Unity 客戶端已無 `DesktopMgr.Inst.oplist`，改由協定層保存最近一次可用操作，
-        // 供 AutoPlayDecisionResolver → LiqiActionSender 這條決策鏈判斷。
-        // sequence 會標記到這批 events 上（見 return 前的 stamp）。
-        let oplistSequence = recordOperationSnapshot(name: name, data: data)
+        // 新局可直接取代未收到局末的舊局，不能先替上一局補發受理。
+        if name == "ActionNewRound" {
+            if !syncing { SelfActionEchoTracker.shared.invalidate() }
+            resetRound()
+        }
 
-        // 處理待處理的立直接受消息
         // 若立直宣言牌立即被榮和（下個 action 為 ActionHule），立直棒實際未放置，
         // 應丟棄 pending 不發 reach_accepted；其他情況才正常補發。
         if let pending = pendingReachAccepted {
@@ -410,6 +507,8 @@ class MajsoulBridge {
             }
         }
 
+        if name != "ActionChiPengGang" { lastDiscard = nil }
+        let actionStart = results.count
         switch name {
         case "ActionNewRound":
             bridgeLog("[MajsoulBridge] 解析動作: ActionNewRound 資料鍵: \(data.keys)")
@@ -417,6 +516,7 @@ class MajsoulBridge {
                 bridgeLog("[MajsoulBridge] 解析動作: ActionNewRound 產生了 \(events.count) events")
                 results.append(contentsOf: events)
             } else {
+                if seatBinding == .bound && roundBlocked { onBlockedRoundStart?() }
                 bridgeLog("[MajsoulBridge] 解析動作: ActionNewRound 返回 nil!")
             }
 
@@ -441,8 +541,7 @@ class MajsoulBridge {
             }
 
         case "ActionHule", "ActionNoTile", "ActionLiuJu":
-            // 局結束時清除待處理 reach_accepted，避免跨局殘留
-            pendingReachAccepted = nil
+            resetRound()
             results.append(["type": "end_kyoku"])
 
         case "ActionBaBei":
@@ -471,17 +570,20 @@ class MajsoulBridge {
             recordUnknownAction(name)
         }
 
-        // 處理寶牌
-        // 一次可能翻多張（例如連槓），每張各發一個 dora 事件
-        if let doraList = data["doras"] as? [String], doraList.count > doras.count {
-            for newDora in doraList.dropFirst(doras.count) {
-                guard let mjaiTile = LiqiTile.mjai(fromMajsoul: newDora) else { continue }
-                results.append([
-                    "type": "dora",
-                    "dora_marker": mjaiTile
-                ])
-            }
-            doras = doraList
+        if results.indices.contains(actionStart), let type = results[actionStart]["type"] as? String {
+            let markers = kanDoras.update(type, list: data["doras"] as? [String])
+            results.insert(contentsOf: markers.before, at: actionStart)
+            results.append(contentsOf: markers.after)
+        }
+        // 先判定新局是否有效，再保存本批授權，避免把舊推薦套到被擋的新局。
+        let oplistSequence: UInt64?
+        let validAction = results.indices.contains(actionStart) && results[actionStart]["type"] as? String != "end_kyoku"
+        if validAction || (roundBlocked && name == "ActionNewRound") {
+            oplistSequence = recordOperationSnapshot(name: name, data: data)
+        } else {
+            // 未知動作、壞牌和局末都不可授權。前一筆 reach_accepted 也不算本次動作。
+            operations.clear()
+            oplistSequence = nil
         }
 
         // start_kyoku 被擋住：bot 手上是上一局的牌況，這批牌局內事件一律不發
@@ -505,29 +607,60 @@ class MajsoulBridge {
 
         // 送出層第 3 層驗證的事實來源（見 `SelfActionEchoTracker`）
         // 用丟棄前的事件登記：被擋的局裡自家送出的動作（forceHora 等）仍要有回音
-        for event in produced {
-            guard let type = event["type"] as? String,
-                  SelfActionEchoTracker.isEcho(type: type,
-                                               actor: event["actor"] as? Int,
-                                               seat: seat) else { continue }
-            if syncing {
-                bridgeLog("[MajsoulBridge] syncGame 重放期間不計回音：\(type)（\(name)）")
-                continue
+        if !syncing {
+            for event in produced {
+                SelfActionEchoTracker.shared.record(event, action: name, data: data, seat: seat)
             }
-            SelfActionEchoTracker.shared.record()
         }
 
         return results.isEmpty ? nil : results
     }
 
-    /// 把動作附帶的 `OptionalOperationList` 存進 `LiqiOperationStore`
-    ///
-    /// 動作帶 operation → 記錄成新快照（供送出端判斷可做什麼）；
-    /// 動作不帶 operation → 代表上一批機會已經過期，直接清掉，
-    /// 避免自動打牌拿著舊 oplist 送出遲到的動作。
-    /// 回傳這批 action 建立的 oplist 快照 sequence（沒有可做的操作時回 nil）。
-    /// 呼叫端把它標記到同一批 MJAI events 上，讓「推薦」能綁定「產生它的那批 oplist」——
-    /// 否則自動打牌可能拿上一個機會的推薦，去回應這一個機會的 oplist。
+    /// 依指示牌的位置計數，兩張同牌也必須各翻一次。先前明槓的牌最遲在下一槓前翻，
+    /// 若名單晚到，在收到時補發已到期的部分，不能連同最新一槓一起延後。
+    private struct KanDoras {
+        private var known: [String]
+        private var published: Int
+        private var expected: Int
+        private var deferLatest = false
+
+        init(opening: [String] = []) {
+            known = opening
+            published = opening.count
+            expected = opening.count
+        }
+
+        private mutating func reveal(upTo count: Int) -> [[String: Any]] {
+            let end = min(known.count, count)
+            guard end > published else { return [] }
+            defer { published = end }
+            return known[published..<end].compactMap { raw in
+                guard let marker = LiqiTile.mjai(fromMajsoul: raw) else { return nil }
+                return ["type": "dora", "dora_marker": marker]
+            }
+        }
+
+        mutating func update(_ type: String, list: [String]?)
+            -> (before: [[String: Any]], after: [[String: Any]]) {
+            if let list, list.count > known.count { known = list }
+            switch type {
+            case "ankan", "daiminkan", "kakan":
+                let previous = reveal(upTo: expected)
+                expected += 1
+                deferLatest = type != "ankan"
+                return (previous, deferLatest ? [] : reveal(upTo: expected))
+            case "tsumo" where deferLatest:
+                return (reveal(upTo: expected - 1), [])
+            case "reach", "dahai", "nukidora", "tsumo":
+                deferLatest = false
+                expected = max(expected, known.count)
+                return (reveal(upTo: known.count), [])
+            default:
+                return ([], [])
+            }
+        }
+    }
+
     @discardableResult
     private func recordOperationSnapshot(name: String, data: [String: Any]) -> UInt64? {
         guard var operation = data["operation"] as? [String: Any] else {
@@ -543,6 +676,18 @@ class MajsoulBridge {
                                reason: "oplist 的 seat 缺席 → 依 proto3 視為 0")
         }
 
+        if roundBlocked {
+            // 局面不可用時，僅接受已綁定自家座位的明確和牌授權，不准用上局資料叫牌或出牌。
+            guard seatBinding == .bound, operation["seat"] as? Int == seat,
+                  let list = operation["operationList"] as? [[String: Any]] else {
+                operations.clear()
+                return nil
+            }
+            operation["operationList"] = list.filter { entry in
+                guard let raw = entry["type"] as? Int else { return false }
+                return raw == Int(LiqiOperationType.tsumo.rawValue) || raw == Int(LiqiOperationType.ron.rawValue)
+            }
+        }
         let contextTile = data["tile"] as? String
         if let snapshot = operations.record(fromParsed: operation, contextTile: contextTile, source: name) {
             eventLog("[MajsoulBridge] oplist 更新: \(name) seat=\(snapshot.seat) "
@@ -581,7 +726,7 @@ class MajsoulBridge {
     /// 兩者都是沒有上界的 parsed varint——畸形封包、或 XOR 規則變了導致解出近似隨機 bytes 時可以是任意數；
     /// Swift 陣列越界是 trap，整個 App 當場結束連 log 都留不下。開不出這一局遠比崩掉好。
     private func acceptKyokuRange(chang: Int, ju: Int, fromSnapshot: Bool) -> Bool {
-        if (0..<4).contains(chang), (0..<4).contains(ju) { return true }
+        if (0..<4).contains(chang), (0..<playerCount).contains(ju) { return true }
         recordBlockingFault(site: fromSnapshot ? "GameSnapshot.chang/ju" : "ActionNewRound.chang/ju", fieldId: 1,
                             reason: fromSnapshot
                                 ? "重連快照的場風或莊家座位超出範圍（chang=\(chang), ju=\(ju)）→ 不發 start_kyoku"
@@ -615,21 +760,30 @@ class MajsoulBridge {
             scores.append(0)
         }
 
-        // 手牌張數不對就不開局：自家手牌留空，Bot 會拿殘缺手牌照常推薦。
-        guard validHandSize(hand.count) else {
+        // 包括第十四張。compactMap 略過壞牌會讓點數正常的局面少一張牌。
+        let tiles = hand.compactMap { LiqiTile.mjai(fromMajsoul: $0) }
+        guard validHandSize(hand.count), tiles.count == hand.count else {
+            let reason: String
+            if tiles.count != hand.count {
+                reason = "手牌含無效牌（共 \(hand.count) 張，可辨識 \(tiles.count) 張）"
+            } else if fromSnapshot {
+                reason = hand.isEmpty ? "重連快照沒有手牌" : "重連快照手牌張數不對（tiles.count=\(hand.count)）"
+            } else {
+                reason = "起手牌張數不對（tiles.count=\(hand.count)）"
+            }
             recordBlockingFault(site: "\(prefix).tiles", fieldId: fromSnapshot ? 6 : 4,
-                                reason: (fromSnapshot ? "重連快照沒有手牌" : "起手牌張數不對（tiles.count=\(hand.count)）") + tail)
+                                reason: reason + tail)
             roundBlocked = true
             return nil
         }
 
         var tehais = [[String]](repeating: [String](repeating: "?", count: 13), count: playerCount)
         if seat >= 0 && seat < playerCount {
-            tehais[seat] = hand.prefix(13).compactMap { LiqiTile.mjai(fromMajsoul: $0) }.sorted(by: LiqiTile.compare)
+            tehais[seat] = tiles.prefix(13).sorted(by: LiqiTile.compare)
         }
 
         roundBlocked = false
-        faultState.clearBlocking(matchingSitePrefixes: ["ActionNewRound", "GameSnapshot"])
+        faultState.clearBlocking(matchingSitePrefixes: ["ActionNewRound", "GameSnapshot", "ActionChiPengGang"])
         return [
             "type": "start_kyoku",
             "bakaze": BAKAZE_NAMES[chang % 4],
@@ -661,31 +815,18 @@ class MajsoulBridge {
                                               honba: data["ben"] as? Int ?? 0,
                                               kyotaku: data["liqibang"] as? Int ?? 0,
                                               rawScores: data["scores"], hand: tiles,
-                                              validHandSize: { [13, 14].contains($0) },
+                                              validHandSize: { count in
+                                                  guard seatBinding == .bound else { return (13...14).contains(count) }
+                                                  return count == (seat == ju ? 14 : 13)
+                                              },
                                               doraMarker: doraMarker ?? "?") else { return nil }
-        // 無條件重設：首張轉不出牌碼時不得沿用上一局的長度，否則這局的槓寶牌會被吞掉
-        doras = doraList ?? []
-        ponMelds = []
+        kanDoras = KanDoras(opening: doraList ?? [])
         var results = [startKyoku]
-
-        // 如果配牌有 14 張（親家），添加自摸事件
-        let isOya = (seat == ju)
-        bridgeLog("[MajsoulBridge] parseNewRound: tiles.count=\(tiles.count), seat=\(seat), ju(oya)=\(ju), isOya=\(isOya)")
-        bridgeLog("[MajsoulBridge] parseNewRound: tiles=\(tiles)")
-        if tiles.count >= 14 {
-            if let tsumoTile = tiles.last,
-               let mjaiTile = LiqiTile.mjai(fromMajsoul: tsumoTile) {
-                bridgeLog("[MajsoulBridge] parseNewRound: 為親家添加合成摸牌, tile=\(tsumoTile) -> \(mjaiTile)")
-                results.append([
-                    "type": "tsumo",
-                    "actor": seat,
-                    "pai": mjaiTile
-                ])
-            } else {
-                bridgeLog("[MajsoulBridge] parseNewRound: 錯誤 - 無法轉換第 14 張牌")
-            }
-        } else {
-            bridgeLog("[MajsoulBridge] parseNewRound: 非親家, 無合成摸牌")
+        if tiles.count == 14, let mjaiTile = LiqiTile.mjai(fromMajsoul: tiles[13]) {
+            results.append(["type": "tsumo", "actor": seat, "pai": mjaiTile])
+        } else if tiles.count == 13, ju != seat {
+            // 新局莊家已有第十四張，下一包可能直接捨牌、暗槓或拔北。
+            results.append(["type": "tsumo", "actor": ju, "pai": "?"])
         }
 
         return results
@@ -726,7 +867,7 @@ class MajsoulBridge {
             return nil
         }
 
-        lastDiscard = actor
+        lastDiscard = (actor, mjaiTile)
 
         let tsumogiri = data["moqie"] as? Bool ?? false
         // W 立直（is_wliqi）同樣是立直；不確定伺服器是否兩個旗標都設，取 OR 兩種都對
@@ -758,155 +899,50 @@ class MajsoulBridge {
         return results
     }
 
-    /// 解析吃碰槓
     private func parseChiPengGang(_ data: [String: Any]) -> [String: Any]? {
+        defer { lastDiscard = nil }
         guard let actor = actorSeat(data, site: "ActionChiPengGang.seat") else { return nil }
-        // type 缺席依 proto3 視為 0（chi，U2 用戶裁決），但只在牌組完整時採用（見 switch 前）
         let typeAbsent = data["type"] == nil
-        guard let opType = typeAbsent ? 0 : data["type"] as? Int else {
-            // parser 一律寫 Int，目前走不到；補的是可見性，避免之後這裡靜默丟棄事件
-            recordDegradedOnce(site: "ActionChiPengGang.type.invalid", fieldId: 2,
-                               reason: "type 不是整數 → 丟棄這一個事件")
+        guard let kind = typeAbsent ? 0 : data["type"] as? Int, (0...2).contains(kind) else {
+            recordDegradedOnce(site: "ActionChiPengGang.type", fieldId: 2,
+                               reason: "鳴牌種類超出範圍 → 丟棄")
             return nil
         }
 
-        let tiles = data["tiles"] as? [String] ?? []
-
-        // 解析 froms - 來源座位數組
-        var froms: [Int] = []
-        if let fromsArray = data["froms"] as? [Int] {
-            froms = fromsArray
+        guard let meld = liveMeld(data, actor: actor, kind: kind) else {
+            roundBlocked = true
+            recordBlockingFault(site: "ActionChiPengGang.meld", fieldId: 3,
+                                reason: "牌組或來源不符，暫停本局推薦，等待重新同步或下一局")
+            return nil
         }
 
-        bridgeLog("[MajsoulBridge] parseChiPengGang: 玩家=\(actor), opType=\(opType), tiles=\(tiles), froms=\(froms)")
-
-        // 如果 froms 為空，嘗試從 lastDiscard 獲取 target。
-        //
-        // fallback 的「上家」必須用本局人數算：寫死 `% 4` 在三麻會算出座位 3
-        // ——那個座位不存在，而這個 target 會原樣進 MJAI 的 pon/daiminkan 事件，
-        // 三麻送雲端時還會照原樣上傳給伺服器。
-        var target = lastDiscard ?? ((actor + playerCount - 1) % playerCount)
-        var pai = ""
-        var consumed: [String] = []
-
-        // ⭐ 使用 froms 數組來確定 pai (來自其他玩家的牌) 和 consumed (自己手中的牌)
-        if !froms.isEmpty && froms.count == tiles.count {
-            for (idx, fromSeat) in froms.enumerated() {
-                if idx < tiles.count {
-                    let tile = tiles[idx]
-                    let mjaiTile = LiqiTile.mjai(fromMajsoul: tile) ?? tile
-                    if fromSeat != actor {
-                        // 這張牌來自其他玩家
-                        target = fromSeat
-                        pai = mjaiTile
-                        bridgeLog("[MajsoulBridge] parseChiPengGang: 找到 pai=\(pai) from target=\(target)")
-                    } else {
-                        // 這張牌來自自己手中
-                        consumed.append(mjaiTile)
-                    }
-                }
-            }
-        } else {
-            // 備用邏輯：沒有 froms 或長度不匹配
-            bridgeLog("[MajsoulBridge] parseChiPengGang: froms 缺失或不匹配, 使用備用方案")
-            if let firstTile = tiles.first {
-                pai = LiqiTile.mjai(fromMajsoul: firstTile) ?? firstTile
-            }
-            // 對於碰，consumed 是 2 張相同的牌
-            if opType == 1 && !pai.isEmpty {
-                consumed = [pai, pai]
-            } else if opType == 2 && !pai.isEmpty {
-                consumed = [pai, pai, pai]
-            }
-        }
-
-        // ⭐ 如果 consumed 為空但應該有值，使用 tiles 和 pai 構建
-        if consumed.isEmpty && tiles.count > 0 {
-            if opType == 0 { // Chi - 排除 pai，其餘 2 張是 consumed
-                for tile in tiles {
-                    let mjaiTile = LiqiTile.mjai(fromMajsoul: tile) ?? tile
-                    if mjaiTile != pai && consumed.count < 2 {
-                        consumed.append(mjaiTile)
-                    }
-                }
-                // 如果還是不夠，添加所有非 pai 的牌
-                if consumed.count < 2 {
-                    for tile in tiles {
-                        let mjaiTile = LiqiTile.mjai(fromMajsoul: tile) ?? tile
-                        if !consumed.contains(mjaiTile) && consumed.count < 2 {
-                            consumed.append(mjaiTile)
-                        }
-                    }
-                }
-            } else if opType == 1 && !pai.isEmpty { // Pon
-                consumed = [pai, pai]
-            } else if opType == 2 && !pai.isEmpty { // Daiminkan
-                consumed = [pai, pai, pai]
-            }
-        }
-
-        bridgeLog("[MajsoulBridge] parseChiPengGang 結果: target=\(target), pai=\(pai), consumed=\(consumed)")
-
-        // 補 chi 的前提是牌組本身就是 chi：froms 對得上、每張牌都轉得出牌碼（不收 `?? tile` 的原碼）、
-        // consumed 剛好 2 張、三張同屬 m／p／s 且去赤後連號、不是三麻（三麻沒有吃）。
-        // 缺一樣就不是「省略了 0」而是封包壞了，不補、丟棄。
         if typeAbsent {
-            let meld = [pai] + consumed
-            let suits = Set(meld.map { $0.dropFirst().first })
-            let numbers = meld.compactMap { $0.first?.wholeNumberValue }.sorted()
-            let isRun = suits.count == 1 && suits.first.flatMap { $0 }.map { "mps".contains($0) } == true
-                && numbers.count == meld.count
-                && zip(numbers, numbers.dropFirst()).allSatisfy { $1 == $0 + 1 }
-            let complete = froms.count == tiles.count
-                && tiles.allSatisfy { LiqiTile.mjai(fromMajsoul: $0) != nil }
-                && !pai.isEmpty && consumed.count == 2
-                && !is3P && isRun
-            guard complete else {
-                recordDegradedOnce(site: "ActionChiPengGang.meld", fieldId: 3,
-                                   reason: "type 缺席且牌組不完整（tiles=\(tiles)，froms=\(froms)）→ 不補 chi，丟棄")
-                return nil
-            }
             recordDegradedOnce(site: "ActionChiPengGang.type.absent", fieldId: 2,
                                reason: "type 缺席 → 依 proto3 視為 0（chi）")
         }
-
-        switch opType {
-        case 0: // Chi
-            return [
-                "type": "chi",
-                "actor": actor,
-                "target": target,
-                "pai": pai,
-                "consumed": consumed
-            ]
-
-        case 1: // Pon
-            ponMelds.append((actor, [pai] + consumed))
-            return [
-                "type": "pon",
-                "actor": actor,
-                "target": target,
-                "pai": pai,
-                "consumed": consumed
-            ]
-
-        case 2: // Daiminkan
-            return [
-                "type": "daiminkan",
-                "actor": actor,
-                "target": target,
-                "pai": pai,
-                "consumed": consumed
-            ]
-
-        default:
-            recordDegradedOnce(site: "ActionChiPengGang.type", fieldId: 2,
-                               reason: "鳴牌種類超出範圍（type=\(opType)）→ 丟棄")
-            return nil
-        }
+        if meld.type == "pon" { ponMelds.append((actor, meld.tiles)) }
+        return meld.event(fromSnapshot: false)
     }
 
-    /// 解析暗槓/加槓
+    private func liveMeld(_ data: [String: Any], actor: Int, kind: Int) -> ValidatedMeld? {
+        guard data["invalidMeld"] == nil, let raw = data["tiles"] as? [String],
+              raw.count == (kind == 2 ? 4 : 3) else { return nil }
+        var froms = data["froms"] as? [Int] ?? []
+        if froms.count < raw.count {
+            // 缺漏只可按緊鄰捨牌補齊，保留已有來源。相同牌的不同位置產生相同的消耗牌組。
+            guard let lastDiscard, lastDiscard.actor != actor,
+                  let called = raw.indices.first(where: { index in
+                      LiqiTile.mjai(fromMajsoul: raw[index]) == lastDiscard.tile &&
+                      froms.indices.allSatisfy { froms[$0] == ($0 == index ? lastDiscard.actor : actor) }
+                  }) else { return nil }
+            froms = raw.indices.map { $0 == called ? lastDiscard.actor : actor }
+        }
+        guard let meld = ValidatedMeld(["seat": actor, "type": kind, "tiles": raw, "froms": froms],
+                                       players: playerCount), let called = meld.called else { return nil }
+        if let lastDiscard, meld.target != lastDiscard.actor || meld.tiles[called] != lastDiscard.tile { return nil }
+        return meld
+    }
+
     private func parseAnGangAddGang(_ data: [String: Any]) -> [String: Any]? {
         guard let actor = actorSeat(data, site: "ActionAnGangAddGang.seat") else { return nil }
         guard let tile = data["tiles"] as? String, let opType = data["type"] as? Int else {
@@ -980,10 +1016,20 @@ class MajsoulBridge {
         // 之後重放的 action 帶的 doras 不會再多於它，parseAction 不會重複補發。
         let actions = gameRestore["actions"] as? [[String: Any]] ?? []
         let hasNewRound = actions.contains { $0["name"] as? String == "ActionNewRound" }
+        if gameRestore["invalidRestore"] != nil || (!hasNewRound && gameRestore["invalidSnapshot"] != nil) {
+            // 不能把不完整的重連歷史貼到舊的局面，也不能繼續用斷線前的操作表。
+            resetRound()
+            roundBlocked = true
+            recordBlockingFault(site: "GameSnapshot.restore", fieldId: 4, reason: "重連資料不完整，等待完整快照或下一局")
+            if seatBinding == .bound { onBlockedRoundStart?() }
+            return nil
+        }
         if !hasNewRound, let gameState = gameRestore["gameState"] as? [String: Any] {
             bridgeLog("[MajsoulBridge] actions 無 ActionNewRound（\(actions.count) 個），由 snapshot 發 start_kyoku: \(gameState.keys)")
             if let events = parseGameState(gameState) {
                 results.append(contentsOf: events)
+            } else if seatBinding == .bound && roundBlocked {
+                onBlockedRoundStart?()
             }
         }
         for action in actions {
@@ -997,42 +1043,130 @@ class MajsoulBridge {
         return results.isEmpty ? nil : results
     }
 
-    /// 解析遊戲狀態
+    /// 即時與快照共用牌形及來源驗證，先完整驗過再寫入碰牌記錄。
+    private struct ValidatedMeld {
+        let actor: Int
+        let type: String
+        let tiles: [String]
+        let target: Int?
+        let called: Int?
+
+        init?(_ data: [String: Any], players: Int) {
+            guard let actor = data["seat"] as? Int, (0..<players).contains(actor),
+                  let kind = data["type"] as? Int, let raw = data["tiles"] as? [String],
+                  let froms = data["froms"] as? [Int], froms.count == raw.count,
+                  froms.allSatisfy({ (0..<players).contains($0) }) else { return nil }
+            let tiles = raw.compactMap { LiqiTile.mjai(fromMajsoul: $0) }
+            guard tiles.count == raw.count, tiles.filter({ $0.hasSuffix("r") }).count <= 1 else { return nil }
+            let outside = froms.indices.filter { froms[$0] != actor }
+            let bases = tiles.map { $0.replacingOccurrences(of: "r", with: "") }
+            // 對照 ActionChiPengGang／ActionAnGangAddGang 的代碼，並用整組牌和來源交叉驗證。
+            switch (kind, tiles.count, outside.count) {
+            case (0, 3, 1):
+                let ranks = bases.compactMap { $0.first?.wholeNumberValue }.sorted()
+                guard players == 4, froms[outside[0]] == (actor + 3) % 4,
+                      Set(bases.map { $0.last }).count == 1, ranks.count == 3,
+                      ranks[0] + 1 == ranks[1], ranks[1] + 1 == ranks[2] else { return nil }
+                type = "chi"
+            case (1, 3, 1) where Set(bases).count == 1: type = "pon"
+            case (2, 4, 1) where Set(bases).count == 1: type = "daiminkan"
+            case (3, 4, 0) where Set(bases).count == 1: type = "ankan"
+            default: return nil
+            }
+            self.actor = actor
+            self.tiles = tiles
+            called = outside.first
+            target = outside.first.map { froms[$0] }
+        }
+
+        var consumed: [String] { tiles.indices.filter { $0 != called }.map { tiles[$0] } }
+
+        func event(fromSnapshot: Bool) -> [String: Any] {
+            var result: [String: Any] = ["type": type, "actor": actor, "consumed": consumed]
+            if fromSnapshot { result[MJAIEventKey.fromSnapshot] = true }
+            if let called, let target {
+                result["pai"] = tiles[called]
+                result["target"] = target
+            }
+            return result
+        }
+    }
+
     private func parseGameState(_ gameState: [String: Any]) -> [[String: Any]]? {
-        // 重連時 actions 不含 ActionNewRound 就走這條；`GameSnapshot` 的點數在
-        // `players[].score`（liqi.json field 9 → PlayerSnapshot field 1）。
-        // 手牌張數會隨副露變少，只擋「完全沒有手牌」。
+        resetRound()
         let chang = gameState["chang"] as? Int ?? 0
         let ju = gameState["ju"] as? Int ?? 0
         guard acceptKyokuRange(chang: chang, ju: ju, fromSnapshot: true) else { return nil }
         let myTiles = gameState["tiles"] as? [String] ?? []
         let doraList = gameState["doras"] as? [String]
-        guard let startKyoku = makeStartKyoku(fromSnapshot: true, chang: chang, ju: ju,
-                                              honba: gameState["ben"] as? Int ?? 0,
-                                              kyotaku: gameState["liqibang"] as? Int ?? 0,
-                                              rawScores: gameState["scores"], hand: myTiles,
-                                              validHandSize: { $0 > 0 },
-                                              // start_kyoku 只帶第一個 dora_marker
-                                              doraMarker: doraList?.first.flatMap { LiqiTile.mjai(fromMajsoul: $0) } ?? "?")
+        let raw = gameState["mings"] as? [[String: Any]] ?? []
+        let melds = raw.compactMap { ValidatedMeld($0, players: playerCount) }
+        let byActor = Dictionary(grouping: melds, by: \.actor)
+        let own = byActor[seat] ?? []
+        let standing = 13 - 3 * own.count
+        let turn = gameState["indexPlayer"] as? Int ?? 0
+        let known = myTiles.compactMap { LiqiTile.mjai(fromMajsoul: $0) } + melds.flatMap(\.tiles)
+        let counts = Dictionary(grouping: known) { $0.replacingOccurrences(of: "r", with: "") }
+        guard gameState["invalidMeld"] == nil, melds.count == raw.count,
+              byActor.values.allSatisfy({ $0.count <= 4 }),
+              melds.isEmpty || counts.values.allSatisfy({ $0.count <= 4 })
+        else {
+            roundBlocked = true
+            recordBlockingFault(site: "GameSnapshot.players.mings", fieldId: 9,
+                                reason: "快照副露的牌組、牌數或來源不一致，無法還原這一局")
+            return nil
+        }
+        // 11/8/5/2 張可能是吃碰後待打，不能把末張當摸牌，否則會消掉食替限制。
+        // 留在手牌中，直到真正的捨牌才扣除。沒有吃碰時仍可保留已知的摸牌。
+        let extra = myTiles.count == standing + 1 && (own.isEmpty || turn == seat)
+        let afterCall = extra && own.contains { $0.type == "chi" || $0.type == "pon" }
+        let hasDraw = extra && !afterCall
+        let hand = hasDraw ? Array(myTiles.dropLast()) : myTiles
+        let drawn = hasDraw ? myTiles.last.flatMap { LiqiTile.mjai(fromMajsoul: $0) } : nil
+        guard var opening = makeStartKyoku(fromSnapshot: true, chang: chang, ju: ju,
+                                           honba: gameState["ben"] as? Int ?? 0,
+                                           kyotaku: gameState["liqibang"] as? Int ?? 0,
+                                           rawScores: gameState["scores"], hand: hand,
+                                           validHandSize: { size in
+                                               gameState["invalidHand"] == nil && (!hasDraw || drawn != nil)
+                                                   && (melds.isEmpty ? (1...13).contains(size)
+                                                       : size == standing + (afterCall ? 1 : 0))
+                                           },
+                                           doraMarker: doraList?.first.flatMap { LiqiTile.mjai(fromMajsoul: $0) } ?? "?")
         else { return nil }
-        doras = doraList ?? []
-        ponMelds = []
-        var results = [startKyoku]
-
-        // start_kyoku 只帶第一個 dora_marker，其餘已翻的 kan-dora 逐一補發。
-        // 不會與重放重複：上面已把 doras 設成完整清單，重放 action 的 doras 不會更多。
+        var history = gameState
+        history["indexPlayer"] = turn
+        history["zhenting"] = gameState["zhenting"] as? Bool ?? false
+        if is3P, let rivers = history["rivers"] as? [[String]], rivers.count == 4, rivers[3].isEmpty {
+            history["rivers"] = Array(rivers.prefix(3))
+        }
+        guard gameState["invalidHistory"] == nil,
+              let snapshot = RoundSnapshot(history, players: playerCount) else {
+            roundBlocked = true
+            recordBlockingFault(site: "GameSnapshot.history", fieldId: 9,
+                                reason: "快照的座位、剩餘牌數、振聽或牌河無效")
+            return nil
+        }
+        kanDoras = KanDoras(opening: doraList ?? [])
+        opening[MJAIEventKey.fromSnapshot] = true
+        opening[MJAIEventKey.snapshotState] = snapshot.dictionary
+        if !melds.isEmpty {
+            // 三麻套件只提供逐筆 feed，先還回消耗牌讓套件逐組扣除。
+            opening[MJAIEventKey.snapshotConsumed] = own.flatMap(\.consumed)
+        }
+        var results = [opening]
+        for meld in melds {
+            if meld.type == "pon" { ponMelds.append((meld.actor, meld.tiles)) }
+            results.append(meld.event(fromSnapshot: true))
+        }
         for extraDora in doraList?.dropFirst() ?? [] {
-            if let mjaiExtra = LiqiTile.mjai(fromMajsoul: extraDora) {
-                results.append(["type": "dora", "dora_marker": mjaiExtra])
+            if let tile = LiqiTile.mjai(fromMajsoul: extraDora) {
+                results.append(["type": "dora", "dora_marker": tile, MJAIEventKey.fromSnapshot: true])
             }
         }
-
-        // 14 張 = 本家剛摸牌：末張以 tsumo 補回，與 parseNewRound 的親家配牌同一做法
-        if myTiles.count == 14, (0..<playerCount).contains(seat),
-           let tsumoTile = LiqiTile.mjai(fromMajsoul: myTiles[13]) {
-            results.append(["type": "tsumo", "actor": seat, "pai": tsumoTile])
+        if let drawn {
+            results.append(["type": "tsumo", "actor": seat, "pai": drawn, MJAIEventKey.fromSnapshot: true])
         }
-
         return results
     }
 }

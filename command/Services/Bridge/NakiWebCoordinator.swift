@@ -22,6 +22,8 @@ protocol BotResponseObserving: AnyObject {
     func botDidRespond()
     /// Bot 被刪除，本局資料已清空
     func botDidReset()
+    /// 換頁或新對局，不得觸發終局後的續局。
+    func sessionDidChange()
 
     // 對局流程生命週期：coordinator 看到 MJAI 事件邊界時通知，
     // `NakiRuntime` 轉給 `AutoPlayEngine` 決定要不要自動送 confirmNewRound。
@@ -63,12 +65,13 @@ final class NakiWebCoordinator {
     ///   (1) FIFO：單一 stream / 單一 consumer，事件依到達順序處理；
     ///   (2) bot-ready-before-consume：`start_game` 的 handleMJAIEvent 會 `await createBot`
     ///       並啟動 eventStream consumer 後才返回。
-    private var intake: SerialEventIntake?
+    private(set) var intake: SerialEventIntake?
+    /// 僅在連線恢復已重建，且尚無後續牌局事件時，省略同場認證的第二次重播。
+    private var replayedOnConnect = false
 
     init(store: GameStore) {
         self.store = store
         setupEventIntake()
-        setupWebSocketCallbacks()
     }
 
     /// `@MainActor` class 在 NakiTests host 釋放會 SIGABRT（見 CLAUDE.md「專案結構的坑」）
@@ -77,46 +80,44 @@ final class NakiWebCoordinator {
     // MARK: - 接線
 
     private func setupEventIntake() {
-        intake = SerialEventIntake { [weak self] event in
+        // 連線與牌局共用一個 FIFO。舊回呼不能持有已換頁的入口，也不能重置新頁的 bridge。
+        let intake = SerialEventIntake(connectionChanged: { [weak self] connected in
+            await self?.connectionChanged(connected)
+        }) { [weak self] event in
             await self?.handleMJAIEvent(event)
+        }
+        self.intake = intake
+        websocketHandler.majsoulBridge.onBlockedRoundStart = { [weak self, weak intake] in
+            intake?.afterPendingEvents { [weak self] in
+                guard let self, self.eventStream.isGameInProgress else { return }
+                self.replayedOnConnect = false
+                self.eventStream.discardUnfinishedRound()
+                self.observer?.roundDidBegin()
+            }
+        }
+        websocketHandler.onMJAIEvent = { [weak intake] event in
+            intake?.yield(event)
+        }
+        websocketHandler.onWebSocketStatusChanged = { [weak self, weak intake] connected in
+            guard let self, let intake, self.intake === intake else { return }
+            // 第一包 REQUEST 可能緊接著 open，這裡必須同步重置，否則會清掉新登記的 msgId。
+            self.websocketHandler.reset()
+            intake.connectionChanged(connected)
         }
     }
 
-    private func setupWebSocketCallbacks() {
-        // 不再每則事件各開一個 Task（亂序 + 可能早於 bot 建立）：改為 yield 進序列化入口。
-        // intake 是 nonisolated，可安全從 `WKScriptMessageHandler` 回調呼叫。
-        let intake = self.intake
-        websocketHandler.onMJAIEvent = { event in
-            intake?.yield(event)
-        }
-
-        websocketHandler.onWebSocketStatusChanged = { [weak self] connected in
-            guard let self else { return }
-
-            // bridge 的 reset 必須同步：遊戲在 open 後緊接著送第一個 REQUEST，
-            // 留到 Task 裡會清掉它剛登記的 msgId，回應就配不上
-            if connected {
-                self.websocketHandler.reset()
-            }
-
-            Task { @MainActor in
-                self.store.isConnected = connected
-                self.store.statusMessage = L10n.text(connected ? "已連線到雀魂伺服器" : "已斷開連線")
-
-                if connected {
-                    if self.eventStream.canResync() {
-                        bridgeLog("[協調器] WebSocket 已重連, 嘗試重新同步 Bot...")
-                        await self.resyncBot()
-                    } else {
-                        // `deleteBot()` 已經清空本局資料（同一個 store）
-                        self.deleteBot()
-                        bridgeLog("[協調器] WebSocket 連線時重置狀態 (無進行中的遊戲)")
-                    }
-                } else {
-                    self.eventStream.stopConsumer()
-                    bridgeLog("[協調器] WebSocket 已斷線, 消費者已停止 (歷史記錄已保留)")
-                }
-            }
+    private func connectionChanged(_ connected: Bool) async {
+        replayedOnConnect = false
+        store.isConnected = connected
+        store.statusMessage = L10n.text(connected ? "已連線到雀魂伺服器" : "已斷開連線")
+        if !connected {
+            eventStream.stopConsumer()
+            bridgeLog("[協調器] WebSocket 已斷線，停止消費並保留歷史")
+        } else if eventStream.canResync() {
+            await resyncBot()
+            replayedOnConnect = eventStream.hasActiveConsumer
+        } else {
+            deleteBot()
         }
     }
 
@@ -124,8 +125,9 @@ final class NakiWebCoordinator {
 
     /// 建立 Bot 並把狀態寫進 store。
     func createBot(playerId: Int, is3P: Bool) throws {
-        try bot.createBot(playerId: UInt8(playerId), is3P: is3P)
-        store.botStatus = bot.botState
+        guard let seat = UInt8(exactly: playerId), seat < (is3P ? 3 : 4) else { throw NativeBotError.invalidEvent }
+        try bot.createBot(playerId: seat, is3P: is3P)
+        store.apply(controller: bot)
         store.statusMessage = L10n.text("Bot 已建立 (Player \(playerId))")
     }
 
@@ -133,6 +135,7 @@ final class NakiWebCoordinator {
     ///
     /// `gameState` 刻意保留（座位來源，見 `GameStore.clearAfterBotDeleted`）。
     func deleteBot() {
+        lastProcessError = nil
         bot.deleteBot()
         store.clearAfterBotDeleted()
         observer?.botDidReset()   // 推薦已清空 → 高亮送出 clear()，標記不會留在畫面上
@@ -145,13 +148,16 @@ final class NakiWebCoordinator {
         // event 帶著它那批 oplist 的 sequence（MajsoulBridge 在 parse 時標的）。
         // react 內部會在推薦真的刷新時把它綁到 controller.lastRecommendationsOplistSequence，
         // GameStore.apply 再從 controller 讀——所以這裡不需要自己傳 sequence。
+        guard !Task.isCancelled else { return nil }
+        let generation = bot.generation
         let response: [String: Any]?
         do {
-            response = try await bot.react(event: event)
+            response = try await bot.react(event: event, requireLiveAuthorization: true)
         } catch {
+            guard !Task.isCancelled, bot.generation == generation else { return nil }
             // controller 已清掉推薦；照樣寫進 store，畫面才不會停在上一個成功事件
             // （模型檔缺失時每個事件都會走到這裡）
-            store.apply(controller: bot, showRecommendation: store.autoPlayMode.showRecommendation)
+            store.apply(controller: bot)
             let message = L10n.text("Bot：\(error.localizedDescription)")
             store.statusMessage = message
             store.botFailure = message
@@ -159,12 +165,12 @@ final class NakiWebCoordinator {
             throw error
         }
 
+        guard !Task.isCancelled, bot.generation == generation else { return nil }
         // 一次寫完整份快照（`GameStore.apply` 是牌局資料唯一的寫入點）。
         // 側欄的顯示閘門在 `DecisionSidebar`（讀 `autoPlayMode.showRecommendation`）：
         // 資料層保持真實，`/bot/status` 仍看得到模型實際算出什麼；只有
         // `highlightedTile`（現在標了哪一張）在 `.off` 時必須是 nil。
-        store.apply(controller: bot,
-                    showRecommendation: store.autoPlayMode.showRecommendation)
+        store.apply(controller: bot)
         store.botFailure = nil
 
         // 高亮同步 + 通知自動打牌引擎「有新推薦了，不必等下一拍輪詢」。
@@ -179,9 +185,11 @@ final class NakiWebCoordinator {
 
         mjaiLog("[協調器] MJAI 事件: \(eventType)")
 
+        let alreadyReplayed = replayedOnConnect
+        replayedOnConnect = false
         switch eventType {
         case "start_game":
-            guard let playerId = event["id"] as? Int else {
+            guard let playerId = event["id"] as? Int, (0..<4).contains(playerId) else {
                 bridgeLog("[協調器] 錯誤: start_game 沒有 id 欄位!")
                 return
             }
@@ -192,14 +200,21 @@ final class NakiWebCoordinator {
 
             bridgeLog("[協調器] start_game: 為玩家 \(playerId) 開始新遊戲 (is3P=\(is3P))")
 
-            // 把「剛才那個 match_sid 開出來的是幾人麻將」記回去。
-            // 全自動續局挑 sid 就是靠這個實證結果，不靠寫死的 mode 對照表
-            //（舊 match_mode 表整組偏移一格就是這樣踩坑）。沒有待回填的 sid 時它自己 no-op，
-            // 所以友人房／重連的 start_game 不會污染段位場的紀錄。
-            ObservedMatchSids.shared.gameDidStart(is3P: is3P)
+            guard !is3P || playerId < 3 else { return }
+            var opening = event
+            let resume = opening.removeValue(forKey: MJAIEventKey.resumesGame) as? Bool == true
+            if resume, eventStream.isGameInProgress,
+               eventStream.getPlayerId() == playerId, eventStream.getIs3P() == is3P {
+                eventStream.expectRestoredRound()
+                if !alreadyReplayed || !eventStream.hasActiveConsumer {
+                    await resyncBot()
+                }
+                return
+            }
+            observer?.sessionDidChange()
 
             eventStream.startNewGame()
-            eventStream.emit(event)
+            eventStream.emit(opening)
             deleteBot()
 
             do {
@@ -249,8 +264,10 @@ final class NakiWebCoordinator {
                 } else {
                     bridgeLog("[消費者] \(eventType) → 回應: 無")
                 }
+                guard !Task.isCancelled else { return }
                 self.lastProcessError = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 // 同一個錯誤（例如模型缺失）每個事件都會重來，只記第一次
                 let message = "\(error)"
                 if message != self.lastProcessError {
@@ -300,7 +317,9 @@ extension NakiWebCoordinator: WebNavigationLifecycle {
     ///
     /// 狀態列由 `WebSession` 自己處理；這裡只管牌局側。
     func webNavigationDidStart() {
+        setupEventIntake()
         websocketHandler.fullReset()
+        observer?.sessionDidChange()
         ObservedMatchSids.shared.cancelAwaitingGameKind()  // 重載後排隊作廢；留著會把下一局友人房的人數標到該 sid
         eventStream.endGame()
         deleteBot()   // 手牌／推薦／botStatus 一併清空

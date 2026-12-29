@@ -77,6 +77,94 @@ final class AkagiSanmaBotTests: XCTestCase {
         XCTAssertEqual(reaction?.recommendations.first?.tile?.mjaiString, "E")
     }
 
+    func testStaleSequenceFeedsTheDrawWithoutBorrowingAnotherAuthorization() async throws {
+        let engine = SanmaEngine(seat: 0, forward: { _ in
+            var scores = [Float](repeating: 0, count: SanmaActionCodec.count)
+            scores[27] = 10
+            return scores
+        })
+        let ops = LiqiOperationStore()
+        let old = ops.record(seat: 0, operations: [.init(type: .discard)])
+        let fresh = ops.record(seat: 0, operations: [.init(type: .riichi), .init(type: .discard)])
+        let bot = try AkagiSanmaBot(playerId: 0, snapshot: { ops.pending }, engine: engine)
+        let draw: [String: Any] = ["type": "tsumo", "actor": 0, "pai": "9s", MJAIEventKey.oplistSequence: old.sequence]
+        let stale = try await bot.react(events: startEvents(hand: tenpaiHand) + [draw])
+        XCTAssertNil(stale)
+        XCTAssertEqual(engine.state.players[0].hand.count, 14)
+        XCTAssertFalse(engine.state.players[0].riichiStage)
+        let dora = try await bot.react(events: [["type": "dora", "dora_marker": "1s",
+                                                MJAIEventKey.oplistSequence: fresh.sequence]])
+        XCTAssertNil(dora)
+        var valid = draw
+        valid[MJAIEventKey.oplistSequence] = fresh.sequence
+        let live = try await bot.react(events: startEvents(hand: tenpaiHand) + [valid])
+        XCTAssertEqual(live?.recommendations.first?.actionType, .riichi)
+    }
+
+    func testRobbingNorthObservationAndTarget() async throws {
+        for name in ["kita", "nukidora"] {
+            var captured: [Float] = []
+            let engine = SanmaEngine(seat: 0, forward: { obs in
+                captured = obs
+                var logits = [Float](repeating: 0, count: SanmaActionCodec.count)
+                logits[56] = 10
+                return logits
+            })
+            let bot = try AkagiSanmaBot(playerId: 0, snapshot: { self.snapshot([.ron]) }, engine: engine)
+            var events = startEvents(hand: ["1p", "2p", "3p", "4p", "5p", "6p", "7p", "8p", "9p", "1s", "2s", "3s", "N"])
+            events += [
+                ["type": "tsumo", "actor": 1, "pai": "?"],
+                ["type": "dahai", "actor": 1, "pai": "E"],
+                ["type": "tsumo", "actor": 2, "pai": "?"],
+                ["type": name, "actor": 2, "pai": "N"]
+            ]
+            let result = try await bot.react(events: events)
+            let east = try XCTUnwrap(SanmaTiles.index(27 * 4))
+            let north = try XCTUnwrap(SanmaTiles.index(30 * 4))
+            let off = SanmaEncInput.lastDiscardChannel * SanmaTiles.count
+            let obs = try XCTUnwrap(engine.state.encInput().encode())
+            let target = result?.action?["target"] as? Int ?? -1
+            XCTAssertEqual(target, 2)
+            XCTAssertEqual(result?.action?["pai"] as? String, "N")
+            XCTAssertEqual(captured, obs)
+            // riichienv-core 0.4.8 的 apply_mjai_event 在拔北時保留上一張捨牌。
+            XCTAssertEqual(obs[off + north], 0)
+            XCTAssertEqual(obs[off + east], 1)
+            XCTAssertEqual(engine.state.lastDiscard?.seat, 1)
+            XCTAssertEqual(captured.count, 999)
+        }
+    }
+
+    func testRobbingNorthTargetsExtractorEvenIfSomeoneElseDiscardedLast() async throws {
+        let bot = try bot(favoring: 56) { self.snapshot([.ron]) }
+        var events = startEvents(hand: ["1p", "2p", "3p", "4p", "5p", "6p", "7p", "8p", "9p", "1s", "2s", "3s", "N"])
+        events += [
+            ["type": "tsumo", "actor": 1, "pai": "?"],
+            ["type": "dahai", "actor": 1, "pai": "E"],
+            ["type": "tsumo", "actor": 2, "pai": "?"],
+            ["type": "nukidora", "actor": 2, "pai": "N"]
+        ]
+        let result = try await bot.react(events: events)
+        XCTAssertEqual(result?.action?["type"] as? String, "hora")
+        XCTAssertEqual(result?.action?["target"] as? Int, 2)
+        XCTAssertEqual(result?.action?["pai"] as? String, "N")
+    }
+
+    func testDuplicateAcceptanceAndNonDecisionDoNotReuseActiveHand() async throws {
+        let engine = SanmaEngine(seat: 0, forward: { _ in [Float](repeating: 0, count: SanmaActionCodec.count) })
+        let bot = try AkagiSanmaBot(playerId: 0, snapshot: { nil }, engine: engine)
+        let acceptance: [String: Any] = ["type": "reach_accepted", "actor": 1]
+        let reaction = try await bot.react(events: startEvents(hand: tenpaiHand) + [
+            ["type": "tsumo", "actor": 0, "pai": "2s"], acceptance, acceptance
+        ])
+        XCTAssertNil(reaction)
+        XCTAssertEqual(engine.state.players[1].score, 34000)
+        XCTAssertEqual(engine.state.riichiSticks, 1)
+        let ended = try await bot.react(events: [["type": "end_game"]])
+        XCTAssertNil(ended)
+        XCTAssertNil(engine.state.currentPlayer)
+    }
+
     func testNotMyTurnIsNotDecisionPoint() async throws {
         let bot = try bot(favoring: 20) { self.snapshot([.discard]) }
         var events = startEvents(hand: tenpaiHand)

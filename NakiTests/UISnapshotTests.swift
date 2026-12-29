@@ -18,7 +18,7 @@ final class UISnapshotTests: XCTestCase {
     private static let cardWidth: CGFloat = 348
     private static let bannerSize = CGSize(width: 760, height: 70)
     private static let isRecording = ProcessInfo.processInfo.environment["NAKI_SNAPSHOT_RECORD"] == "1"
-    private static let baselineDir = URL(fileURLWithPath: #filePath)
+    private nonisolated static let baselineDir = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("docs/ui-reference/app-baseline", isDirectory: true)
     private static let osTag: String = {

@@ -179,3 +179,26 @@ final class WebSocketConnectionStateTests: XCTestCase {
         XCTAssertEqual(log.events, [true, false], "斷線只報一次")
     }
 }
+
+extension WebSocketConnectionStateTests {
+    func testQueueFollowsItsOwnLobbySocketAndForceReconnect() {
+        isolateSharedObservedMatchSids(self)
+        for reason in ["close", "other", "error", "force", "nothingClosed"] {
+            let table = ObservedMatchSids.shared
+            table.reset()
+            let (handler, log) = makeInterceptor()
+            open(handler, id: 1, url: Self.lobbySocket)
+            open(handler, id: 2, url: Self.gameSocket)
+            table.record(sid: "fixture", clientVersionString: "v", socketId: 1)
+            switch reason {
+            case "close": close(handler, id: 1)
+            case "other": close(handler, id: 2)
+            case "error": handler.dispatch(type: "websocket_error", data: ["socketId":1])
+            default: handler.dispatch(type: "force_reconnect", data: ["closedCount":reason == "force" ? 2 : 0])
+            }
+            table.gameDidStart(is3P: true)
+            XCTAssertEqual(table.latest?.is3P, ["other","nothingClosed"].contains(reason) ? true : nil, reason)
+            XCTAssertEqual(log.events, [true])
+        }
+    }
+}

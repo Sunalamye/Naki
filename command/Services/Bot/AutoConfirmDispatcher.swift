@@ -36,6 +36,8 @@ nonisolated enum AutoConfirmOutcome: Equatable {
     case confirmed(attempts: Int)
     /// 用完重試次數仍未確認；pending 保留給下一輪重試
     case failed(attempts: Int)
+    /// 整批未送到任何連線，不消耗確認額度。
+    case offline
     /// 一次都沒送、或送到一半下一局已開始（`ActionNewRound` 權威推進）→ 停手
     case superseded
 }
@@ -69,6 +71,7 @@ enum AutoConfirmDispatcher {
     static func send(
         policy: RetryPolicy = .default,
         isSuperseded: () -> Bool = { false },
+        wait: (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
         log: (String) -> Void = { _ in },
         send: () async -> LiqiToolSendOutcome
     ) async -> AutoConfirmOutcome {
@@ -83,19 +86,15 @@ enum AutoConfirmDispatcher {
 
             attempts += 1
             let outcome = await send()
+            guard !isSuperseded() else { return .superseded }
 
+            if let sent = outcome.sent, !sent.success, sent.isOffline {
+                // 前面已經送過的嘗試仍計入上限，避免斷斷續續的網路使額度無限延長。
+                return attempts == 1 ? .offline : .failed(attempts: attempts - 1)
+            }
             if let sent = outcome.sent, sent.success {
                 if let response = outcome.response {
                     if !response.hasError {
-                        // `send()` 的 await 期間對局可能已結束（`gameDidEnd` 清了
-                        // pending）或下一局已由別的路徑開始。此時 RESPONSE 雖然無 error，
-                        // 也不能當成「我這次確認推進了下一局」——那會讓狀態機基於誤判收工。
-                        // 在途的 bytes 收不回（grace 已把機率壓到很低），但至少不誤認。
-                        guard !isSuperseded() else {
-                            log("⏭️ confirmNewRound RESPONSE 到達時對局已結束/推進，不計為確認"
-                                + " msgId=\(sent.msgId) (第 \(attempts) 次)")
-                            return .superseded
-                        }
                         log("✅ confirmNewRound 已被伺服器受理 msgId=\(sent.msgId) (第 \(attempts) 次)")
                         return .confirmed(attempts: attempts)
                     }
@@ -115,7 +114,7 @@ enum AutoConfirmDispatcher {
 
             guard attempts < policy.maxAttempts else { break }
             if policy.delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(policy.delay * 1_000_000_000))
+                await wait(policy.delay)
             }
         }
 

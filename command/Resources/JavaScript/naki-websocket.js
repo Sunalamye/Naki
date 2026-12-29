@@ -8,7 +8,7 @@
  *   - msgId → method 對照表 → LiqiParser.pendingRequests
  *
  * 本檔的 envelope 解析（naki-core 的 `parseEnvelope`／`readVarint`）、`attributeSend`、
- * `sendRaw`、`nakiNicknameMask.pendingMethods` 是**刻意的**重複：它們必須在遊戲解析封包之前、
+ * `sendRaw`、`info.nicknameMethods` 是**刻意的**重複：它們必須在遊戲解析封包之前、
  * 在頁面裡同步跑完（改暱稱 bytes、選連線），繞去 Swift 再回來就來不及了。跨語言邊界的
  * 同步成本高於重複成本，所以保留——但格式一改，改的是 Swift 那份，這裡跟著對齊。
  */
@@ -98,6 +98,8 @@
             isMajsoul: isMajsoul,
             created: Date.now(),
             recvQueue: [],
+            // 每條連線各有自己的請求編號空間和容量，不共用遮名的回應配對。
+            nicknameMethods: new Map(),
             injected: []
         });
 
@@ -140,6 +142,7 @@
             released = true;
             const info = wsConnections.get(ws);
             // 待交付的合成項各記一行再清空（第四輪第 5 條）
+            if (info) info.nicknameMethods.clear();
             if (info) { info.recvQueue.length = 0; info.injected.splice(0).forEach(function(item) { injectDropped(item, '連線已關閉'); }); }
             wsConnections.delete(ws);
             if (window.__nakiPlugins && window.__nakiPlugins.closed) window.__nakiPlugins.closed(wsId);
@@ -249,7 +252,6 @@
     const nakiNicknameMask = (function() {
         let enabled = false;
         let maskedCount = 0;
-        const pendingMethods = new Map();   // msgId -> method name
 
         const TYPE_REQUEST = 2;
         const TYPE_RESPONSE = 3;
@@ -326,7 +328,9 @@
             }
         }
 
-        function observe(bytes, direction) {
+        function observe(bytes, direction, info) {
+            if (!info) return;
+            const pendingMethods = info.nicknameMethods;
             // send 面即使關閉也要記 msgId→method：開關可能在對局中途才打開，
             // 沒有這份對照表就認不出後面的 RESPONSE 是哪一個方法。
             if (!bytes || bytes.length < 4) return;
@@ -336,6 +340,7 @@
             if (direction === 'send' && type === TYPE_REQUEST) {
                 const env = parseEnvelope(bytes);
                 if (env && env.complete && env.method) {
+                    pendingMethods.delete(msgId);
                     pendingMethods.set(msgId, env.method);
                     if (pendingMethods.size > 256) {
                         pendingMethods.delete(pendingMethods.keys().next().value);
@@ -366,6 +371,9 @@
                     available: true,
                     enabled: enabled,
                     maskedFields: maskedCount,
+                    pendingRequests: Array.from(wsConnections.values()).reduce(function(sum, info) {
+                        return sum + info.nicknameMethods.size;
+                    }, 0),
                     scope: 'authGame-response-only',
                     note: '只在下一局 authGame 生效；重連 syncGame 與終局結算不在範圍內'
                 };
@@ -608,7 +616,7 @@
             // 先遮罩再快照再就緒：插件、遊戲、Swift 看到同一份；遮罩拋錯就把共享 view 還原成原內容再快照，不卡佇列（第 41、44 條）
             const view = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
             const original = view.slice();
-            try { nakiNicknameMask.observe(view, 'receive'); entry.view = view.slice(); }
+            try { nakiNicknameMask.observe(view, 'receive', info); entry.view = view.slice(); }
             catch (e) { console.error('[Naki WS] 排隊接收遮罩失敗，還原為原內容:', e); view.set(original); entry.view = original; }   // 遊戲與 Swift 也拿原內容（第 44 條）
             entry.ready = true;
             sendToSwift('websocket_message', { socketId: wsId, direction: 'receive', data: arrayBufferToBase64(view), type: 'binary', size: view.byteLength });
@@ -718,7 +726,7 @@
             }
             if (data instanceof ArrayBuffer) {
                 const pluginBytes = new Uint8Array(data);
-                nakiNicknameMask.observe(pluginBytes, direction);
+                nakiNicknameMask.observe(pluginBytes, direction, info);
                 const rewritten = dispatchToPlugins(direction, wsId, info, pluginBytes, true, !!event, sender, tx);
                 if (rewritten && rewritten.block) return rewritten;
                 if (direction === 'receive' && rewritten) return deliverReshaped(ws, wsId, event, rewritten);
@@ -738,7 +746,7 @@
                 // （Laya 時代送 ArrayBuffer，只判 instanceof ArrayBuffer 會整批漏掉送出面，
                 //  連帶讓 LiqiParser 收不到 REQUEST、無法配對 RESPONSE）
                 const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-                nakiNicknameMask.observe(view, direction);
+                nakiNicknameMask.observe(view, direction, info);
                 const rewritten = dispatchToPlugins(direction, wsId, info, view, true, false, sender, tx);
                 if (rewritten && rewritten.block) return rewritten;
                 const sent = rewritten || view;

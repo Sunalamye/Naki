@@ -94,3 +94,48 @@ final class LiqiErrorCodeTests: XCTestCase {
         XCTAssertTrue(desc!.contains("未收錄"))
     }
 }
+
+extension LiqiErrorCodeTests {
+    func testEmptyOrZeroErrorIsSuccessButUndecodableOrNonzeroIsRejected() {
+        for raw in ["", b64([0x08, 0]), b64([0x10, 3, 0x08, 0])] {
+            let reply = record(field1: raw)
+            XCTAssertFalse(reply.hasError)
+            XCTAssertNil(reply.errorDescription)
+            XCTAssertEqual(reply.dictionary["hasError"] as? Bool, false)
+        }
+        let empty = LiqiResponseRecord(msgId: 1, method: ".lq.Lobby.matchGame",
+                                       fields: ["field1": Data()], receivedAt: Date())
+        XCTAssertFalse(empty.hasError)
+        for raw in ["!!!", b64([0x08]), b64([0x08, 0, 0x18]), b64([0x08, 1]), b64([0x0a, 0]),
+                    b64([0x0d, 0, 0, 0, 0]), b64([0x09] + [UInt8](repeating: 0, count: 8)),
+                    b64([0x08, 1, 0x08, 0])] {
+            XCTAssertTrue(record(field1: raw).hasError)
+        }
+        XCTAssertEqual(record(field1: b64([0x10, 3, 0x08, 1])).errorCode, 1)
+        let reply = LiqiResponseRecord(msgId: 22, method: ".lq.Lobby.fetchServerTime",
+                                       fields: ["field1": 1234, "field2": "CAA="], receivedAt: Date())
+        XCTAssertFalse(reply.hasError)
+    }
+}
+
+extension LiqiErrorCodeTests {
+    @MainActor
+    func testMalformedOuterErrorCannotTurnIntoSuccess() throws {
+        let method = LiqiRequestBuilder.confirmNewRoundMethod
+        let parser = LiqiParser()
+        for (payload, rejected): ([UInt8], Bool) in [
+            ([], false), ([0x0a, 0], false), ([0x0a, 2, 0x08, 0], false),
+            ([0x0d, 0, 0, 0, 0], true), ([0x08, 0], true),
+            ([0x0a, 2, 0x08, 1, 0x0a, 0], true), ([0x0a, 0, 0x0a, 2, 0x08, 1], true),
+            ([0x0a, 1], true),
+            ([0x0a, 1, 0x08], true), ([0x0a, 2, 0x08, 0, 0x10], true)
+        ] {
+            _ = parser.parse(Data(LiqiEncoder.encodeRequest(method: method, fields: [], msgId: 62)))
+            let frame = LiqiEncoder.encodeEnvelope(type: .response, msgId: 62, method: "", payload: payload)
+            let parsed = try XCTUnwrap(parser.parse(Data(frame)))
+            let fields = try XCTUnwrap(parsed["data"] as? [String: Any])
+            let reply = LiqiResponseRecord(msgId: 62, method: method, fields: fields, receivedAt: Date())
+            XCTAssertEqual(reply.hasError, rejected, "\(payload)")
+        }
+    }
+}

@@ -1,12 +1,39 @@
-# Naki 當前驗證報告
+# Naki 驗證紀錄
 
-**驗證日期**：2026-08-01（2026-10-01 補：測試數、已修差距與新增未驗證項；2026-10-09 補：三麻本地引擎與拔北 live 結果；其餘對局層行為仍以 2026-08 live 紀錄為準）
+## 2026-12-28　重連、配桌與動作確認
 
-**程式基準**：`main`，盤點起點 `7de0a04` 加目前工作樹
+這一輪以 `main@33af703` 和先前尚未提交的修改為起點。最新結果見[重連、動作確認與桌面顯示](docs/archive/notes/restore-and-action-implementation-notes.md)，協定欄位與快照限制見[技術說明](docs/majsoul-unity-protocol.md)。
 
-**完整技術基準**：[docs/majsoul-unity-protocol.md](docs/majsoul-unity-protocol.md)
+- **已驗證**　異常局首不再重送上一局確認。局中重連只按可還原的資料重建手牌與副露。新桌不接手舊的配桌觀察、操作或回音。已結束的牌局只結案一次。手動操作受理後同批不得重送，明確拒絕也不能被換批改判為成功。動作與回覆透過合成封包和本機攔截驗證。
+- **已驗證**　Swift 1,341 項、JavaScript 391 項。兩份牌譜共 185 個決策，修正前後指紋一致。離線 WebKit 畫布已核對立直牌、赤五、失效推薦與停用後清除。
+- **未驗證**　正式服回音、真實重連時序與快照編碼、雲端服務回傳 422 的原因、Unity 實際牌桌與 iOS 實機。只有本機建置與封裝，不代表已上架或發布。
 
-本檔只保留目前仍成立的驗證結果與差距，不保存歷次遷移、除錯或已被推翻的結論。
+下方是當時版本的分階段紀錄。2026 年 8 月的基準為 `7de0a04`，10 月補入測試、三麻與拔北實測。當時的 live 結果不代表本輪原始碼。相同項目以最近日期的驗收範圍為準。
+
+## 2026-12-28　重連與自動操作第二輪
+
+這輪處理了六組可重現的差距。離線測試使用合成 Liqi、隔離錄影、內建模型與攔截的送出端。重跑方法見[前一輪紀錄](docs/archive/notes/state-fixes-implementation-notes.md#重跑方式)。本機的 `.swfd/logs/agy-fixes-20261228/` 保存受測清單、變異與斷言摘要。
+
+| 情境 | 驗收依據 |
+| --- | --- |
+| 加槓或大明槓的指示牌提前到，接著暗槓 | `Irc2BridgeTests` 比對兩次槓、補摸和捨牌的整段順序，包含第二張指示牌在暗槓或補摸封包抵達的情形。 |
+| 新操作被舊延遲擋住 | `AutoPlayEngineTests` 攔截送出內容，分別測換批、無額外通知、換局、改模式、手動替換和重試。相同批次的一般推薦刷新仍保留延遲。 |
+| 停用期間誤報局末確認停滯 | `AutoConfirmEngineTests` 控制時鐘，涵蓋暫停期間有無輪詢、第一送成功、逾時重試和額度用盡。 |
+| 新 Bot 仍讀到上一場的局況 | `NakiWebCoordinatorTests` 在三麻轉四麻、尚未消費 `start_game` 的時點核對座位、局數與和牌裁決。 |
+| 立直後舊四張入選暗槓、次選摸切無法取消 | `BundledCoreMLBotTests` 比對候選、待牌和紅五。`AutoPlayEngineTests` 經雲端映射、決策和封包檢查同批次選，拒絕過期、無法確認批次和混合未知操作。 |
+| 純快照缺副露、重連錄影重複或遺失 | `Irc2BridgeTests` 串接協議、三四麻引擎和協調器。`MJAIEventStreamTests` 讀回錄影，核對舊局保留、同局替換、重複牌及合法連莊。 |
+
+三麻搶北保留上一捨牌的模型欄位，和牌對象仍為拔北者。`AkagiSanmaBotTests.testRobbingNorthObservationAndTarget` 比對兩種事件名稱以及實際傳給模型的輸入。
+
+**未驗證**　實際網路重連與操作回音、真實副露快照的代碼與排列、Mushin 422 的服務端原因。快照缺少完整先後順序，無法單憑 `index_player` 和手牌張數確定末張一定是摸牌。[快照處理與邊界](docs/majsoul-unity-protocol.md#有副露的重連快照)
+
+## 2026-12-27 狀態機複驗
+
+基準為 `33af703` 及本次工作樹。[工作紀錄](docs/archive/notes/state-fixes-implementation-notes.md) 列出重現條件、修正、反向測試與仍需現場確認的項目。此輪未進入任何帳號或對局，原有 live 記錄只代表測試當時的程式版本。
+
+- 閒家首摸、槓後寶牌及大明槓補摸的 HTTP 請求次數已用合成封包、內建四麻模型和本機攔截的 HTTP 驗證。原始 Mushin 422 的服務端原因仍未驗證。
+- 本地立直試算不再把合成宣言留在局面。舊頁回呼、跨操作序號的推薦、延後返回的確認，以及逾時取消與副露多選，均有隔離測試。
+- 自動動作的上線驗收仍缺伺服器對多組槓 `index` 的實際解讀、立直後取消選項的回音、真實斷線時序與插件視覺表現。
 
 ## 結論
 
@@ -66,7 +93,7 @@ iOS 17–25 的 `LegacyWebViewModel` 曾直接使用 AI 第一推薦，沒有 re
 
 `WebPage` 路徑（p3-4 之後是 `WebSession` + `AutoPlayEngine`）三條路徑已改成「沒送出去就不消化 oplist」：
 
-- 空推薦的副露 pass 改由 `AutoPassDispatcher` 送出，只有 `LiqiSendResult.success == true` 才 `markHandled`；失敗保留 pending、bounded retry（5 次 × 0.2 秒），用完次數仍不標記，留給輪詢的下一輪。送出期間佔住 `AutoPlayEngine` 的執行位（p3-2 起是 `occupy(...)` 作用域＋`defer`，先前是裸 `currentExecutionId`），避免同一批 oplist 被送兩次過。
+- 空推薦的副露 pass 改由 `AutoPassDispatcher` 送出，只有 `LiqiSendResult.success == true` 才 `markHandled`；失敗保留 pending、bounded retry（預設最多 5 次，間隔 0.5 秒），用完次數仍不標記，留給輪詢的下一輪。送出期間佔住 `AutoPlayEngine` 的執行位（p3-2 起是 `occupy(...)` 作用域＋`defer`，先前是裸 `currentExecutionId`），避免同一批 oplist 被送兩次過。
 - 打牌字串轉換失敗、立直找不到宣言牌：只 log，不 `markHandled`。
 
 機械驗收：`NakiTests/AutoPassDispatcherTests`（7 tests，含「先 mark 再送」的 mutation 會讓 4 個測試轉紅）。

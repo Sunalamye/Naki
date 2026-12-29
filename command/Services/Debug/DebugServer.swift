@@ -85,7 +85,6 @@ class DebugServer: MCPHTTPResponder {
     private var listener: NWListener?
     private let preferredPort: UInt16
     private(set) var actualPort: UInt16 = 0
-    private var isRunning = false
     private let maxPortRetries = 10
 
     /// 單一 HTTP request 累積上限（含 header + body），避免超大或惡意 body 造成無限等待 / 記憶體爆掉
@@ -122,7 +121,7 @@ class DebugServer: MCPHTTPResponder {
 
     /// 啟動 Server（會自動嘗試其他端口如果被佔用）
     func start() {
-        guard !isRunning else {
+        guard listener == nil else {
             log("Server already running on port \(actualPort)")
             return
         }
@@ -133,6 +132,7 @@ class DebugServer: MCPHTTPResponder {
     private func startWithPort(_ port: UInt16, retryCount: Int) {
         guard retryCount < maxPortRetries else {
             log("Failed to start server after \(maxPortRetries) attempts")
+            markStopped()
             return
         }
 
@@ -145,17 +145,18 @@ class DebugServer: MCPHTTPResponder {
 
             guard let nwPort = NWEndpoint.Port(rawValue: port) else {
                 log("Invalid port: \(port)")
+                markStopped()
                 return
             }
 
             let created = try NWListener(using: parameters, on: nwPort)
             listener = created
-            created.stateUpdateHandler = { [weak self] state in
-                guard let self = self else { return }
+            // ready、failed、cancelled 都可能晚於 stop 或下一次 bind。只有當前實例能改 store 或重試。
+            created.stateUpdateHandler = { [weak self, weak created] state in
+                guard let self, let created, self.listener === created else { return }
                 switch state {
                 case .ready:
                     self.actualPort = port
-                    self.isRunning = true
                     self.mcpHandler.serverPort = port
                     // 綁到哪個 port 是 server 自己才知道的事實（8765 被佔用會往上找），
                     // 直接寫進共用的 store；先前這裡是 `onPortChanged` closure 繞回 ViewModel。
@@ -165,48 +166,45 @@ class DebugServer: MCPHTTPResponder {
                     systemLog("[生命週期] MCP Server 已啟動 port=\(port)")
                 case .failed(let error):
                     self.log("Server failed on port \(port): \(error)")
-                    self.listener?.cancel()
                     self.listener = nil
-                    // 嘗試下一個端口
-                    let nextPort = port + 1
-                    self.log("Trying port \(nextPort)...")
-                    self.startWithPort(nextPort, retryCount: retryCount + 1)
+                    created.cancel()
+                    self.retry(after: port, retryCount: retryCount)
                 case .cancelled:
-                    self.log("Server cancelled")
-                    // `.failed` 之後的 `cancel()` 也走這裡；旗標不歸零的話 `startDebugServer` 的 guard
-                    // 會一直回「已在運行」。換 port 重試後，舊 listener 遲到的 `.cancelled` 不能蓋掉
-                    // 新 listener 的 `.ready`，事件次序 Network.framework 不保證，所以比對身分
-                    if self.listener == nil || self.listener === created { self.markStopped() }
+                    self.listener = nil
+                    self.markStopped()
                 default:
                     break
                 }
             }
 
-            created.newConnectionHandler = { [weak self] connection in
-                self?.handleConnection(connection)
+            created.newConnectionHandler = { [weak self, weak created] connection in
+                guard let self, let created, self.listener === created else { connection.cancel(); return }
+                self.handleConnection(connection)
             }
 
             created.start(queue: .main)
 
         } catch {
             log("Failed to start server on port \(port): \(error)")
-            // 嘗試下一個端口
-            let nextPort = port + 1
-            log("Trying port \(nextPort)...")
-            startWithPort(nextPort, retryCount: retryCount + 1)
+            retry(after: port, retryCount: retryCount)
         }
     }
 
+    private func retry(after port: UInt16, retryCount: Int) {
+        guard port < UInt16.max else { markStopped(); return }
+        startWithPort(port + 1, retryCount: retryCount + 1)
+    }
+
     private func markStopped() {
-        isRunning = false
         dependencies.store.isDebugServerRunning = false
     }
 
-    /// 停止 Server
+    /// 先撤銷寫入資格再 cancel。舊實例重複 stop 不得重設後繼者的狀態。
     func stop() {
-        listener?.cancel()
+        guard let current = listener else { return }
         listener = nil
-        isRunning = false
+        markStopped()
+        current.cancel()
         log("MCP Server stopped")
     }
 

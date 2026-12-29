@@ -92,6 +92,11 @@
       },
       {
         "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
+        "actor" : 0,
         "consumed" : [
           "5mr",
           "5m",
@@ -202,6 +207,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -339,6 +349,11 @@
       },
       {
         "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
+        "actor" : 0,
         "consumed" : [
           "5mr",
           "5m",
@@ -449,6 +464,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -583,6 +603,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -666,6 +691,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -767,6 +797,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -850,6 +885,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -862,7 +902,7 @@
     "pending" : false
   },
   "meld.chiAllSelf" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -953,19 +993,13 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 1,
-        "consumed" : [
-          "4p",
-          "5p",
-          "6p"
-        ],
-        "pai" : "",
-        "target" : 0,
-        "type" : "chi"
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -1045,20 +1079,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 1,
-          "consumed" : [
-            "4p",
-            "5p",
-            "6p"
-          ],
-          "pai" : "",
-          "target" : 0,
-          "type" : "chi"
-        }
+
       ]
     ],
     "oplist" : {
@@ -1159,6 +1188,11 @@
       },
       {
         "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
+        "actor" : 0,
         "consumed" : [
           "4p",
           "6p"
@@ -1249,6 +1283,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -1270,7 +1309,7 @@
     "pending" : false
   },
   "meld.chiFromsMismatch" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -1361,18 +1400,13 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 1,
-        "consumed" : [
-          "5p",
-          "6p"
-        ],
-        "pai" : "4p",
-        "target" : 0,
-        "type" : "chi"
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -1452,19 +1486,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 1,
-          "consumed" : [
-            "5p",
-            "6p"
-          ],
-          "pai" : "4p",
-          "target" : 0,
-          "type" : "chi"
-        }
+
       ]
     ],
     "oplist" : {
@@ -1564,6 +1594,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "actor" : 1,
         "consumed" : [
           "4m",
@@ -1655,6 +1690,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -1676,7 +1716,7 @@
     "pending" : false
   },
   "meld.chiNoFroms" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -1767,18 +1807,13 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 1,
-        "consumed" : [
-          "5p",
-          "6p"
-        ],
-        "pai" : "4p",
-        "target" : 0,
-        "type" : "chi"
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -1858,19 +1893,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 1,
-          "consumed" : [
-            "5p",
-            "6p"
-          ],
-          "pai" : "4p",
-          "target" : 0,
-          "type" : "chi"
-        }
+
       ]
     ],
     "oplist" : {
@@ -1879,7 +1910,7 @@
     "pending" : false
   },
   "meld.chiNoFromsDuplicate" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -1970,18 +2001,13 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 1,
-        "consumed" : [
-          "5p",
-          "4p"
-        ],
-        "pai" : "4p",
-        "target" : 0,
-        "type" : "chi"
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -2061,19 +2087,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 1,
-          "consumed" : [
-            "5p",
-            "4p"
-          ],
-          "pai" : "4p",
-          "target" : 0,
-          "type" : "chi"
-        }
+
       ]
     ],
     "oplist" : {
@@ -2082,7 +2104,7 @@
     "pending" : false
   },
   "meld.chiNoTiles" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -2173,17 +2195,13 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 1,
-        "consumed" : [
-
-        ],
-        "pai" : "",
-        "target" : 0,
-        "type" : "chi"
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -2263,18 +2281,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 1,
-          "consumed" : [
 
-          ],
-          "pai" : "",
-          "target" : 0,
-          "type" : "chi"
-        }
       ]
     ],
     "oplist" : {
@@ -2283,7 +2298,7 @@
     "pending" : false
   },
   "meld.chiTypeAbsentDropped" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -2372,10 +2387,15 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-      "degraded|ActionChiPengGang.meld|3"
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -2455,6 +2475,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -2558,6 +2583,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "actor" : 1,
         "consumed" : [
           "5mr",
@@ -2649,6 +2679,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -2670,7 +2705,7 @@
     "pending" : false
   },
   "meld.chiTypeAbsentSanma" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -2743,10 +2778,15 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-      "degraded|ActionChiPengGang.meld|3"
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -2811,6 +2851,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -2914,6 +2959,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "actor" : 3,
         "consumed" : [
           "5s",
@@ -3006,6 +3056,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -3028,7 +3083,7 @@
     "pending" : false
   },
   "meld.daiminkanNoFroms" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -3119,19 +3174,13 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 3,
-        "consumed" : [
-          "5s",
-          "5s",
-          "5s"
-        ],
-        "pai" : "5s",
-        "target" : 2,
-        "type" : "daiminkan"
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -3211,20 +3260,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 3,
-          "consumed" : [
-            "5s",
-            "5s",
-            "5s"
-          ],
-          "pai" : "5s",
-          "target" : 2,
-          "type" : "daiminkan"
-        }
+
       ]
     ],
     "oplist" : {
@@ -3233,7 +3277,7 @@
     "pending" : false
   },
   "meld.invalidTile" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -3324,18 +3368,13 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 1,
-        "consumed" : [
-          "2m",
-          "8z"
-        ],
-        "pai" : "1m",
-        "target" : 0,
-        "type" : "chi"
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -3415,19 +3454,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 1,
-          "consumed" : [
-            "2m",
-            "8z"
-          ],
-          "pai" : "1m",
-          "target" : 0,
-          "type" : "chi"
-        }
+
       ]
     ],
     "oplist" : {
@@ -3527,6 +3562,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "actor" : 1,
         "consumed" : [
           "5pr",
@@ -3618,6 +3658,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -3731,6 +3776,11 @@
       },
       {
         "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
+        "actor" : 0,
         "pai" : "7s",
         "tsumogiri" : false,
         "type" : "dahai"
@@ -3827,6 +3877,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -3856,7 +3911,7 @@
     "pending" : false
   },
   "meld.ponNoFromsNoDiscard" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -3947,18 +4002,13 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 1,
-        "consumed" : [
-          "7s",
-          "7s"
-        ],
-        "pai" : "7s",
-        "target" : 0,
-        "type" : "pon"
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -4038,19 +4088,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 1,
-          "consumed" : [
-            "7s",
-            "7s"
-          ],
-          "pai" : "7s",
-          "target" : 0,
-          "type" : "pon"
-        }
+
       ]
     ],
     "oplist" : {
@@ -4059,7 +4105,7 @@
     "pending" : false
   },
   "meld.ponSanmaNoFroms" : {
-    "blocking" : "none",
+    "blocking" : "ActionChiPengGang.meld",
     "events" : [
       {
         "id" : 2,
@@ -4135,17 +4181,12 @@
       },
       {
         "actor" : 0,
-        "consumed" : [
-          "7s",
-          "7s"
-        ],
-        "pai" : "7s",
-        "target" : 2,
-        "type" : "pon"
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
-
+      "blocking|ActionChiPengGang.meld|3"
     ],
     "frames" : [
       [
@@ -4210,19 +4251,15 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
-        {
-          "actor" : 0,
-          "consumed" : [
-            "7s",
-            "7s"
-          ],
-          "pai" : "7s",
-          "target" : 2,
-          "type" : "pon"
-        }
+
       ]
     ],
     "oplist" : {
@@ -4320,6 +4357,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -4403,6 +4445,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -4535,6 +4582,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -4621,6 +4673,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -4719,6 +4776,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -4802,6 +4864,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -4957,6 +5024,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -5040,6 +5112,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -5141,6 +5218,11 @@
       },
       {
         "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
+        "actor" : 0,
         "consumed" : [
           "1m",
           "1m",
@@ -5231,6 +5313,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -5341,6 +5428,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -5424,6 +5516,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -5522,6 +5619,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -5605,6 +5707,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -5733,13 +5840,18 @@
         "type" : "start_kyoku"
       },
       {
-        "actor" : 1,
-        "pai" : "5p",
+        "actor" : 0,
+        "pai" : "?",
         "type" : "tsumo"
       },
       {
         "dora_marker" : "4p",
         "type" : "dora"
+      },
+      {
+        "actor" : 1,
+        "pai" : "5p",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -5823,17 +5935,22 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
         {
+          "dora_marker" : "4p",
+          "type" : "dora"
+        },
+        {
           "actor" : 1,
           "pai" : "5p",
           "type" : "tsumo"
-        },
-        {
-          "dora_marker" : "4p",
-          "type" : "dora"
         }
       ]
     ],
@@ -5932,6 +6049,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -6015,6 +6137,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -6322,6 +6449,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -6405,6 +6537,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -6694,6 +6831,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -6777,6 +6919,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -6859,6 +7006,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -6927,6 +7079,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -7009,6 +7166,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -7077,6 +7239,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -7102,9 +7269,9 @@
         "bakaze" : "E",
         "dora_marker" : "?",
         "honba" : 2,
-        "kyoku" : 2,
+        "kyoku" : 3,
         "kyotaku" : 1,
-        "oya" : 1,
+        "oya" : 2,
         "scores" : [
           35000,
           35000,
@@ -7175,9 +7342,9 @@
           "bakaze" : "E",
           "dora_marker" : "?",
           "honba" : 2,
-          "kyoku" : 2,
+          "kyoku" : 3,
           "kyotaku" : 1,
-          "oya" : 1,
+          "oya" : 2,
           "scores" : [
             35000,
             35000,
@@ -7392,6 +7559,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -7475,6 +7647,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -7659,6 +7836,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "actor" : 2,
         "pai" : "5p",
         "type" : "tsumo"
@@ -7745,6 +7927,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -7852,6 +8039,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "actor" : 2,
         "pai" : "5p",
         "type" : "tsumo"
@@ -7938,6 +8130,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -8045,6 +8242,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "__nakiOplistSequence" : 1,
         "actor" : 2,
         "pai" : "5p",
@@ -8132,6 +8334,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -8250,6 +8457,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "actor" : 1,
         "pai" : "5p",
         "tsumogiri" : false,
@@ -8337,6 +8549,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -8445,6 +8662,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "__nakiOplistSequence" : 1,
         "actor" : 3,
         "pai" : "5p",
@@ -8532,6 +8754,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -8650,6 +8877,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "__nakiOplistSequence" : 1,
         "actor" : 2,
         "pai" : "5p",
@@ -8737,6 +8969,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -8855,6 +9092,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "__nakiOplistSequence" : 1,
         "actor" : 2,
         "pai" : "5p",
@@ -8942,6 +9184,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -9064,6 +9311,11 @@
         "type" : "start_kyoku"
       },
       {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
         "__nakiOplistSequence" : 1,
         "actor" : 2,
         "pai" : "5p",
@@ -9157,6 +9409,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ],
       [
@@ -9274,6 +9531,11 @@
       },
       {
         "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
+      },
+      {
+        "actor" : 0,
         "pai" : "1m",
         "tsumogiri" : false,
         "type" : "dahai"
@@ -9363,6 +9625,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         },
         {
           "actor" : 0,
@@ -9467,6 +9734,11 @@
           ]
         ],
         "type" : "start_kyoku"
+      },
+      {
+        "actor" : 0,
+        "pai" : "?",
+        "type" : "tsumo"
       }
     ],
     "faults" : [
@@ -9556,6 +9828,11 @@
             ]
           ],
           "type" : "start_kyoku"
+        },
+        {
+          "actor" : 0,
+          "pai" : "?",
+          "type" : "tsumo"
         }
       ]
     ],
@@ -9610,6 +9887,28 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "?",
         "honba" : 3,
@@ -9687,6 +9986,7 @@
         "type" : "start_kyoku"
       },
       {
+        "__nakiFromSnapshot" : true,
         "dora_marker" : "3p",
         "type" : "dora"
       }
@@ -9700,6 +10000,28 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "?",
           "honba" : 3,
@@ -9777,6 +10099,7 @@
           "type" : "start_kyoku"
         },
         {
+          "__nakiFromSnapshot" : true,
           "dora_marker" : "3p",
           "type" : "dora"
         }
@@ -9833,6 +10156,28 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "?",
         "honba" : 3,
@@ -9919,6 +10264,28 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "?",
           "honba" : 3,
@@ -10048,6 +10415,28 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "3p",
         "honba" : 3,
@@ -10125,10 +10514,12 @@
         "type" : "start_kyoku"
       },
       {
+        "__nakiFromSnapshot" : true,
         "dora_marker" : "4p",
         "type" : "dora"
       },
       {
+        "__nakiFromSnapshot" : true,
         "dora_marker" : "5p",
         "type" : "dora"
       }
@@ -10142,6 +10533,28 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "3p",
           "honba" : 3,
@@ -10219,10 +10632,12 @@
           "type" : "start_kyoku"
         },
         {
+          "__nakiFromSnapshot" : true,
           "dora_marker" : "4p",
           "type" : "dora"
         },
         {
+          "__nakiFromSnapshot" : true,
           "dora_marker" : "5p",
           "type" : "dora"
         }
@@ -10247,6 +10662,25 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "?",
         "honba" : 3,
@@ -10318,6 +10752,25 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "?",
           "honba" : 3,
@@ -10400,6 +10853,25 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "3p",
         "honba" : 3,
@@ -10462,10 +10934,12 @@
         "type" : "start_kyoku"
       },
       {
+        "__nakiFromSnapshot" : true,
         "dora_marker" : "4p",
         "type" : "dora"
       },
       {
+        "__nakiFromSnapshot" : true,
         "actor" : 2,
         "pai" : "C",
         "type" : "tsumo"
@@ -10480,6 +10954,25 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "3p",
           "honba" : 3,
@@ -10542,10 +11035,12 @@
           "type" : "start_kyoku"
         },
         {
+          "__nakiFromSnapshot" : true,
           "dora_marker" : "4p",
           "type" : "dora"
         },
         {
+          "__nakiFromSnapshot" : true,
           "actor" : 2,
           "pai" : "C",
           "type" : "tsumo"
@@ -10603,6 +11098,28 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "?",
         "honba" : 3,
@@ -10689,6 +11206,28 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "?",
           "honba" : 3,
@@ -10773,183 +11312,19 @@
     "pending" : false
   },
   "snapshot.seatBeyondCount" : {
-    "blocking" : "none",
+    "blocking" : "ResAuthGame.seat_list",
     "events" : [
-      {
-        "id" : 4,
-        "is3P" : false,
-        "names" : [
-          "Player0",
-          "Player1",
-          "Player2",
-          "Player3",
-          "Naki"
-        ],
-        "type" : "start_game"
-      },
-      {
-        "bakaze" : "S",
-        "dora_marker" : "?",
-        "honba" : 3,
-        "kyoku" : 3,
-        "kyotaku" : 1,
-        "oya" : 2,
-        "scores" : [
-          28000,
-          26000,
-          24000,
-          22000
-        ],
-        "tehais" : [
-          [
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?"
-          ],
-          [
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?"
-          ],
-          [
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?"
-          ],
-          [
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?",
-            "?"
-          ]
-        ],
-        "type" : "start_kyoku"
-      }
+
     ],
     "faults" : [
-
+      "blocking|ResAuthGame.seat_list|3"
     ],
     "frames" : [
       [
 
       ],
       [
-        {
-          "bakaze" : "S",
-          "dora_marker" : "?",
-          "honba" : 3,
-          "kyoku" : 3,
-          "kyotaku" : 1,
-          "oya" : 2,
-          "scores" : [
-            28000,
-            26000,
-            24000,
-            22000
-          ],
-          "tehais" : [
-            [
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?"
-            ],
-            [
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?"
-            ],
-            [
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?"
-            ],
-            [
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?",
-              "?"
-            ]
-          ],
-          "type" : "start_kyoku"
-        }
+
       ]
     ],
     "oplist" : {
@@ -10972,6 +11347,28 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "3p",
         "honba" : 3,
@@ -11049,6 +11446,7 @@
         "type" : "start_kyoku"
       },
       {
+        "__nakiFromSnapshot" : true,
         "actor" : 2,
         "pai" : "C",
         "type" : "tsumo"
@@ -11063,6 +11461,28 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "3p",
           "honba" : 3,
@@ -11140,6 +11560,7 @@
           "type" : "start_kyoku"
         },
         {
+          "__nakiFromSnapshot" : true,
           "actor" : 2,
           "pai" : "C",
           "type" : "tsumo"
@@ -11166,6 +11587,28 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "3p",
         "honba" : 3,
@@ -11243,6 +11686,7 @@
         "type" : "start_kyoku"
       },
       {
+        "__nakiFromSnapshot" : true,
         "dora_marker" : "4p",
         "type" : "dora"
       },
@@ -11267,6 +11711,28 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "3p",
           "honba" : 3,
@@ -11344,6 +11810,7 @@
           "type" : "start_kyoku"
         },
         {
+          "__nakiFromSnapshot" : true,
           "dora_marker" : "4p",
           "type" : "dora"
         },
@@ -11380,6 +11847,28 @@
         "type" : "start_game"
       },
       {
+        "__nakiFromSnapshot" : true,
+        "__nakiSnapshotState" : {
+          "indexPlayer" : 1,
+          "riichiSeats" : [
+
+          ],
+          "rivers" : [
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ],
+            [
+
+            ]
+          ],
+          "zhenting" : false
+        },
         "bakaze" : "S",
         "dora_marker" : "3p",
         "honba" : 3,
@@ -11464,6 +11953,28 @@
       ],
       [
         {
+          "__nakiFromSnapshot" : true,
+          "__nakiSnapshotState" : {
+            "indexPlayer" : 1,
+            "riichiSeats" : [
+
+            ],
+            "rivers" : [
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ],
+              [
+
+              ]
+            ],
+            "zhenting" : false
+          },
           "bakaze" : "S",
           "dora_marker" : "3p",
           "honba" : 3,

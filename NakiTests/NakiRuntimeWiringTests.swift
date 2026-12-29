@@ -19,6 +19,33 @@ final class NakiRuntimeWiringTests: XCTestCase {
         isolateAutoPlayDefaults()
     }
 
+    func testRefusedPluginRemovalLeavesEnabledPreferenceAndDescriptorIntact() throws {
+        let defaults = SettingsStore.standard
+        try XCTSkipIf(defaults === UserDefaults.standard, "必須使用隔離的測試偏好")
+        let key = SettingsStore.enabledPluginIdsKey
+        let before = defaults.object(forKey: key)
+        defer {
+            if let before { defaults.set(before, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
+        }
+
+        let runtime = NakiRuntime()
+        // 只有自建的空目錄，且在插件 root 之外。真實 Registry 必須拒絕。
+        let id = UUID().uuidString
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent(id, isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        runtime.pluginStore.descriptors = [PluginDescriptor(id: id, directory: outside, manifest: nil,
+                                                           entrySource: nil, failure: nil)]
+        runtime.settings.enabledPluginIds.insert(id)
+        runtime.actions.removePlugin(id)
+        XCTAssertTrue(runtime.settings.enabledPluginIds.contains(id))
+        XCTAssertTrue(SettingsStore.loadEnabledPluginIds(from: defaults).contains(id))
+        XCTAssertEqual(runtime.pluginDescriptors.first?.directory, outside)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path))
+        XCTAssertTrue(runtime.store.statusMessage.contains(id))
+    }
+
     /// 只有 `.live` 會走 `PluginImportSource.fetchAny`（空字串回 `badURL`，不發請求）；Preview 預設回 `.success([])`。
     func testFetchPluginImportIsWiredToLiveSource() async {
         let runtime = NakiRuntime()
@@ -58,5 +85,40 @@ final class NakiRuntimeWiringTests: XCTestCase {
             tries += 1
         }
         XCTAssertFalse(manager.entries.contains { $0.id == marker.id }, "clearLogs 應清掉 LogManager.shared")
+    }
+}
+
+extension NakiRuntimeWiringTests {
+    func testModeAndPluginChangesExpireBoardFeedbackBeforePageReply() throws {
+        let defaults = SettingsStore.standard
+        try XCTSkipIf(defaults === UserDefaults.standard, "必須使用隔離的測試偏好")
+        let key = SettingsStore.enabledPluginIdsKey
+        let before = defaults.object(forKey: key)
+        defer {
+            if let before { defaults.set(before, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
+        }
+
+        let runtime = NakiRuntime()
+        let store = runtime.store
+        store.autoPlayMode = .recommend
+        store.recommendations = [Recommendation(tile: "5m", probability: 1, actionType: .discard)]
+        func publish() -> UInt64 {
+            let revision = store.invalidateHighlight()
+            store.acceptHighlight(["5m"], revision: revision)
+            XCTAssertEqual(store.highlightedTile, "5m")
+            return revision
+        }
+        let old = publish()
+        runtime.setAutoPlayMode(.off)
+        XCTAssertTrue(store.highlightedTiles.isEmpty)
+        runtime.setAutoPlayMode(.recommend)
+        store.acceptHighlight(["1p"], revision: old)
+        XCTAssertTrue(store.highlightedTiles.isEmpty)
+
+        let previous = publish()
+        runtime.setPluginEnabled(id: "test-placeholder", enabled: false)
+        store.acceptHighlight(["3s"], revision: previous)
+        XCTAssertTrue(store.highlightedTiles.isEmpty)
     }
 }

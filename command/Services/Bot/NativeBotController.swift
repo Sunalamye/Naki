@@ -12,11 +12,10 @@ import MortalSwift
 // MARK: - Native Bot Controller
 
 /// 原生 Bot 控制器，使用 MortalSwift 進行 Core ML 推理
-/// ⭐ 現在 MortalBot 是 actor，所有方法都需要 async
 /// ⭐ 事件與回應都是 MJAI 字典
 /// ⭐ 標為 @MainActor —— 可變狀態（tehai/tsumo/lastRecommendations…）在 MainActor 隔離，
 ///        消除呼叫端（`NakiWebCoordinator`，@MainActor）的資料競態。
-///        heavy 的 Core ML 推理仍在 MortalBot actor 內 off-main，不受此隔離影響。
+///        heavy 的 Core ML 推理仍在 YonmaInference actor 內 off-main，不受此隔離影響。
 @MainActor
 final class NativeBotController {
 
@@ -29,7 +28,9 @@ final class NativeBotController {
     /// #2: 世代序號（generation token）。每次 createBot/deleteBot 遞增，用於使 inflight 的
     /// react 結果失效：react 在 `await bot.react` 暫停期間若換了 bot（start_game / 重連），
     /// 恢復後檢查世代不符即丟棄本次結果，避免舊局的推論污染新局。
-    private var generation = 0
+    private(set) var generation = 0
+    private var acceptedRiichi = Set<Int>()
+    private var eventRevision: UInt64 = 0
 
     // MARK: - 雲端推論（docs/archive/plan/cloud-inference-plan.md；引擎抽象見 MahjongBot.swift）
     //
@@ -145,17 +146,24 @@ final class NativeBotController {
     func createBot(playerId: UInt8, is3P: Bool = false) throws {
         // #2: 遞增世代，使任何 inflight 的舊 react 結果失效
         generation += 1
+        bot = nil
+        resetState()
+        guard playerId < (is3P ? 3 : 4) else { throw NativeBotError.invalidEvent }
         self.playerId = playerId
         self.is3P = is3P
 
+        let serverAuthorization: (UInt64) -> Bool = { [operations] sequence in
+            guard let op = operations.pending else { return false }
+            return op.seat == Int(playerId) && op.sequence == sequence
+        }
+        let canDecline = { [operations] in operations.pending?.canDecline == true }
         if is3P {
             // 三麻：本地 4p 模型推三麻結構上無效，本地引擎改用 Akagi 三麻（decisions D23）。
             // 動作類別由 oplist 授權；雲端優先、本地接手，與四麻同形。
-            let serverAuthorization: (UInt64) -> Bool = { [operations] in operations.pending?.sequence == $0 }
             if let local = try? makeSanmaLocal(playerId) {
                 if let provider = cloudConfigProvider {
                     bot = CloudBot(local: local, playerId: playerId, is3P: true,
-                                   configProvider: provider, serverAuthorization: serverAuthorization)
+                                   configProvider: provider, serverAuthorization: serverAuthorization, canDecline: canDecline)
                 } else {
                     bot = local
                 }
@@ -164,7 +172,7 @@ final class NativeBotController {
                 botLog("[NativeBotController] ERROR: AkagiSanmaBot 建構失敗，三麻退回雲端-only")
                 bot = CloudBot(local: nil, playerId: playerId, is3P: true,
                                configProvider: cloudConfigProvider ?? { nil },
-                               serverAuthorization: serverAuthorization)
+                               serverAuthorization: serverAuthorization, canDecline: canDecline)
             }
         } else {
             // 內建引擎經 handProvider 讀 controller 的手牌——手牌是**遊戲**狀態，
@@ -178,7 +186,7 @@ final class NativeBotController {
             if let provider = cloudConfigProvider {
                 bot = CloudBot(local: local, playerId: playerId, is3P: false,
                                configProvider: provider,
-                               serverAuthorization: { [operations] in operations.pending?.sequence == $0 })
+                               serverAuthorization: serverAuthorization, canDecline: canDecline)
             } else {
                 bot = local
             }
@@ -202,10 +210,10 @@ final class NativeBotController {
     private static let lifecycleEvents: Set<String> = ["end_game", "end_kyoku"]
 
     /// 處理 MJAI 事件並獲取回應
-    /// ⭐ MortalBot 是 actor，使用 async react() 自動在背景執行推理
-    /// - Parameter event: MJAI 事件字典
+    /// 四麻透過 YonmaInference actor 執行模型推論。
+    /// 即時入口只發布帶當前操作序號的推薦。工作台重播沒有操作表，仍要能取得本地決策。
     /// - Returns: Bot 回應字典，無動作時返回 nil
-    func react(event: [String: Any]) async throws -> [String: Any]? {
+    func react(event: [String: Any], requireLiveAuthorization: Bool = false) async throws -> [String: Any]? {
         guard let bot = bot else {
             // end_game 抵達時 Bot 幾乎一定已經不在了：協調器是先 emit 事件、
             // 再 deleteNativeBot，消費者從佇列取出時 bot 已為 nil。
@@ -226,6 +234,8 @@ final class NativeBotController {
         // #2: 進入時捕獲當前世代。`await bot.react` 是唯一暫停點，暫停期間若換了 bot
         //     （deleteBot/createBot 皆遞增 generation），恢復後世代不符 → 丟棄本次結果。
         let gen = generation
+        eventRevision &+= 1
+        let revision = eventRevision
 
         // 記錄事件類型，用於判斷是否需要更新推薦
         let eventType = event["type"] as? String ?? ""
@@ -233,28 +243,34 @@ final class NativeBotController {
         // 只有在推薦真的刷新時才拿它更新 provenance。
         let eventOplistSeq = event[MJAIEventKey.oplistSequence] as? UInt64
         let eventActor = event["actor"] as? Int ?? -1
-        let isMyDahai = eventType == "dahai" && eventActor == Int(playerId)
-        let isEndEvent = eventType == "hora" || eventType == "ryukyoku" || eventType == "end_kyoku" || eventType == "end_game"
-
+        // 工作台與離線重播可直接輸入 MJAI，未必經過 LiqiParser 的座位及整數範圍檢查。
+        let seats = 0..<(is3P ? 3 : 4)
+        let invalidSeat = ["actor", "target"].contains { field in
+            guard let value = event[field] as? Int else { return false }
+            return !seats.contains(value)
+        }
+        let invalidRound = eventType == "start_kyoku" && (
+            (event["kyoku"] as? Int).map { !(1...seats.count).contains($0) } == true
+            || (event["oya"] as? Int).map { !seats.contains($0) } == true
+            || ["honba", "kyotaku", "kyoutaku"].compactMap { event[$0] as? Int }.contains { UInt32(exactly: $0) == nil }
+            || (event["scores"] as? [Int])?.contains { Int32(exactly: $0) == nil } == true
+        )
+        guard !invalidSeat && !invalidRound else {
+            clearDecision()
+            throw NativeBotError.invalidEvent
+        }
+        let isBoundary = ["start_game", "start_kyoku", "end_kyoku", "end_game", "hora", "ryukyoku"].contains(eventType)
+        let advanced = ["dahai", "chi", "pon", "ankan", "kakan", "daiminkan", "nukidora", "kita", "tsumo"].contains(eventType)
+        let changedOffer = eventOplistSeq.map { $0 != lastRecommendationsOplistSequence } ?? false
+        if isBoundary || changedOffer || (advanced && eventOplistSeq == nil) {
+            clearDecision()
+        }
+        if isBoundary { acceptedRiichi.removeAll() }
+        if let restored = try RoundSnapshot.read(event, players: seats.count) {
+            acceptedRiichi = Set(restored.riichi)
+        }
         botLog("[NativeBotController] Processing event: \(eventType), actor: \(eventActor), playerId: \(playerId)")
-
-        // 更新內部狀態
         updateInternalState(from: event)
-
-        // 當自己打牌後，清空推薦（用戶已經做了決定）
-        if isMyDahai {
-            lastRecommendations = []
-            lastRecommendationsOplistSequence = nil
-            botLog("[NativeBotController] 自己打牌後，清空推薦")
-        }
-
-        // 局/遊戲結束時清空推薦
-        if isEndEvent {
-            lastRecommendations = []
-            botLog("[NativeBotController] 局/遊戲結束，清空推薦")
-        }
-
-        botLog("[NativeBotController] Calling bot.react with: \(eventType)")
 
         // ⭐ 引擎推論。protocol 之後只剩這一個呼叫點：JSON 編解碼、mask 掃描、
         //    副露特例都在引擎（BundledCoreMLBot）裡；雲端代理在 CloudBot 裡。
@@ -264,37 +280,41 @@ final class NativeBotController {
             reaction = try await bot.react(events: [event])
         } catch {
             // 舊世代的錯誤與新局無關：不清推薦、不往上拋，呼叫端不會把它記成新局的錯誤
-            guard gen == generation else {
+            guard gen == generation, revision == eventRevision, !Task.isCancelled else {
                 botLog("[NativeBotController] 丟棄過期 react 錯誤 (gen=\(gen) != 現世代=\(generation)): \(error)")
                 return nil
             }
             botLog("[NativeBotController] ERROR: bot.react threw error: \(error)")
             // 上一個成功事件的推薦已不對應現在的牌局，留著會被當成當前推薦
-            lastRecommendations = []
-            lastRecommendationsOplistSequence = nil
+            clearDecision()
             throw error
         }
 
         // #2: `await bot.react` 已返回。若期間換了 bot（start_game / 重連 deleteBot+createBot），
         //     世代不符 → 直接丟棄本次結果，不寫回任何共享狀態，
         //     避免舊局 inflight 推論污染新局。
-        guard gen == generation else {
+        guard gen == generation, revision == eventRevision, !Task.isCancelled else {
             botLog("[NativeBotController] 丟棄過期 react 結果 (gen=\(gen) != 現世代=\(generation))，不污染新局")
             return nil
         }
 
-        guard let reaction else {
-            botLog("[NativeBotController] bot.react returned nil (no action needed)")
-            // 注意：不清空 lastRecommendations
-            // 讓推薦保持到下一次需要做決定時（provenance 也一起保持不動）
-            // 只有在新的推薦產生時才會更新
-            //
-            // 例外：三麻在新授權上回 nil ＝ 這一手沒有三麻引擎的決策（本地建構失敗退回雲端-only
-            // 後雲端又失敗／退避），決策來源不能黏著上一手的三麻來源，否則 `AutoPlayGate` 會放行
-            if is3P, let eventOplistSeq, eventOplistSeq != lastRecommendationsOplistSequence {
-                lastDecisionSource = DecisionSource.local
+        guard !isBoundary else { return nil }
+        if let sequence = eventOplistSeq {
+            guard let current = operations.pending, current.sequence == sequence,
+                  current.seat == Int(playerId) else {
+                clearDecision()
+                return nil
             }
+        }
+        guard let reaction else { return nil }
+        // bridge 標記了每一批有操作的事件。未標記的推論仍須更新局面，但不能借下一批的權限。
+        if requireLiveAuthorization && eventOplistSeq == nil {
+            clearDecision()
             return nil
+        }
+        guard !reaction.recommendations.isEmpty else {
+            clearDecision()
+            return reaction.action
         }
 
         // 引擎刷新了推薦（有動作，或自家副露後的捨牌建議）→ 套用並綁定 provenance
@@ -314,6 +334,12 @@ final class NativeBotController {
                + "\(lastRecommendations.count) items [\(lastRecommendations.logSummary)] oplist=\(opsSummary)")
 
         return response
+    }
+
+    private func clearDecision() {
+        lastRecommendations = []
+        lastRecommendationsOplistSequence = nil
+        lastDecisionSource = DecisionSource.local
     }
 
     private func handleEndKyoku() {
@@ -367,7 +393,8 @@ final class NativeBotController {
 
         case "reach_accepted":
             // 立直棒進供託、宣告者扣 1000（bridge 不帶 scores，下一個 start_kyoku 會校正）
-            if let actor = event["actor"] as? Int, scores.indices.contains(actor) {
+            if let actor = event["actor"] as? Int, scores.indices.contains(actor),
+               actor < (is3P ? 3 : 4), acceptedRiichi.insert(actor).inserted {
                 scores[actor] &-= 1000
                 kyotaku += 1
             }
@@ -378,7 +405,8 @@ final class NativeBotController {
             }
 
         case "chi", "pon", "daiminkan", "kakan", "ankan":
-            handleMeldDict(event)
+            // 快照的 hands 已是鳴牌後的手牌，不能再扣掉同種牌。
+            if event[MJAIEventKey.fromSnapshot] as? Bool != true { handleMeldDict(event) }
 
         case "hora", "ryukyoku", "end_kyoku":
             handleEndKyoku()
@@ -393,6 +421,9 @@ final class NativeBotController {
 
     private func handleStartGameDict(_ event: [String: Any]) {
         // 重置遊戲狀態
+        tehai = []
+        tsumo = nil
+        doraMarkers = []
         kyoku = 0
         honba = 0
         kyotaku = 0
@@ -408,6 +439,9 @@ final class NativeBotController {
     }
 
     private func handleStartKyokuDict(_ event: [String: Any]) {
+        tehai = []
+        tsumo = nil
+        doraMarkers = []
         botLog("[NativeBotController] handleStartKyokuDict called")
 
         if let k = event["kyoku"] as? Int {
@@ -543,8 +577,7 @@ final class NativeBotController {
         is3P = false
         tehai = []
         tsumo = nil
-        lastRecommendations = []
-        lastRecommendationsOplistSequence = nil
+        clearDecision()
         kyoku = 0
         honba = 0
         kyotaku = 0
@@ -552,10 +585,7 @@ final class NativeBotController {
         jikazeWind = .east
         scores = Self.placeholderScores
         doraMarkers = []
-        // 可用動作是 oplist 的投影，不在本 class 持有，因此沒有東西要重置。
-        // ☁️ 雲端狀態（視窗／client／斷路器）住在 CloudBot，隨 deleteBot 一起釋放；
-        // 這裡只歸零決策來源標記。
-        lastDecisionSource = DecisionSource.local
+        acceptedRiichi.removeAll()
     }
 
     // MARK: - State Export

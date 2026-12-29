@@ -7,6 +7,65 @@
 
 import SwiftUI
 
+/// 自動查詢和手動測試共用一個結果。設定改變或有下一次查詢時，前一次結果立即失效。
+struct CloudProbeState {
+    struct Request: Equatable {
+        let revision: UInt64
+        let id = UUID()
+    }
+
+    enum Phase: Equatable {
+        case idle, probing, testing
+        case automatic(CloudKeyProbe)
+        case manual(CloudConnectionTest)
+
+        var models: [CloudModelInfo]? {
+            switch self {
+            case .automatic(.ok(_, let models)): models
+            case .manual(.ok(_, let models, _)): models
+            default: nil
+            }
+        }
+
+        var keyStatus: CloudKeyStatus? {
+            switch self {
+            case .automatic(.ok(let key, _)): key
+            case .manual(.ok(_, _, let key)): key
+            default: nil
+            }
+        }
+
+        var failure: CloudKeyProbe? {
+            switch self {
+            case .automatic(.invalidURL): .invalidURL
+            case .automatic(.failed(let reason)), .manual(.failed(let reason)): .failed(reason)
+            default: nil
+            }
+        }
+    }
+
+    private var request: Request?
+    private var phase: Phase = .idle
+
+    mutating func begin(revision: UInt64, manual: Bool) -> Request {
+        let next = Request(revision: revision)
+        request = next
+        phase = manual ? .testing : .idle
+        return next
+    }
+
+    func current(revision: UInt64) -> Phase {
+        request?.revision == revision ? phase : .idle
+    }
+
+    @discardableResult
+    mutating func update(_ next: Phase, for request: Request, revision: UInt64) -> Bool {
+        guard self.request == request, revision == request.revision else { return false }
+        phase = next
+        return true
+    }
+}
+
 // MARK: - Settings
 
 struct AdvancedSettingsSheet: View {
@@ -40,17 +99,10 @@ struct AdvancedSettingsSheet: View {
 
     // 以下狀態都留在設定根 View：分頁 View 重建或切頁時不丟探測結果與未套用的草稿。
 
-    /// 「測試連線」的結果（nil＝還沒測）
-    @State private var cloudTest: CloudConnectionTest?
-    @State private var cloudTestRunning = false
+    @State private var probe = CloudProbeState()
     @State private var updateCheckRunning = false
-    /// 測試連線取回的模型清單（供模型欄的下拉選擇；空＝還沒取到）
-    @State private var cloudModels: [CloudModelInfo] = []
-    /// `GET /v3/key` 的方案／到期／今日用量（nil＝還沒查到或查不到）
-    @State private var cloudKeyStatus: CloudKeyStatus?
-    /// 自動探測失敗的原因（nil＝沒失敗）
-    @State private var cloudProbeFailure: CloudKeyProbe?
-    @State private var cloudProbing = false
+    private var cloudPhase: CloudProbeState.Phase { probe.current(revision: cloudProbeToken) }
+    private var cloudModels: [CloudModelInfo]? { cloudPhase.models }
     /// 雀魂連線的 Header 草稿；只經「套用並重新載入」寫回設定
     @State private var headerRows: [MajsoulConnectionSettingsBox.HeaderRow] = []
 #if os(iOS)
@@ -236,7 +288,7 @@ struct AdvancedSettingsSheet: View {
                 .accessibilityIdentifier(accessibilityId)
             Menu(pickerLabel, systemImage: "chevron.down.circle") {
                 Button("還原預設") { text.wrappedValue = "" }
-                ForEach(cloudModels.filter { $0.game.isEmpty || $0.game == game },
+                ForEach((cloudModels ?? []).filter { $0.game.isEmpty || $0.game == game },
                         id: \.id) { model in
                     Button(model.desc.isEmpty ? model.id : "\(model.id) — \(model.desc)") {
                         text.wrappedValue = model.id
@@ -244,9 +296,15 @@ struct AdvancedSettingsSheet: View {
                 }
             }
             .labelStyle(.iconOnly)
-            .disabled(cloudModels.isEmpty)
-            .help(cloudModels.isEmpty ? "先到「開發者」按「測試連線」" : "從伺服器清單選擇")
+            .disabled(cloudModels?.isEmpty != false)
+            .help(cloudModels?.isEmpty != false ? "先到「開發者」按「測試連線」" : "從伺服器清單選擇")
             .accessibilityIdentifier("\(accessibilityId)-picker")
+        }
+        if CloudModelInfo.isUnavailable(text.wrappedValue, game: game, in: cloudModels) {
+            Label("目前的金鑰無法使用這個模型。請從清單選擇，或清空欄位使用預設模型。", systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(PanelLayout.warning)
+                .accessibilityIdentifier("\(accessibilityId)-unavailable")
         }
     }
 
@@ -273,15 +331,7 @@ struct AdvancedSettingsSheet: View {
         }
     }
 
-    /// 探測的觸發依據：開關、URL、key 任一改變就重新查。
-    ///
-    /// 用 key 的**長度與後四碼**而不是 key 本身當 token 的一部分是刻意的——
-    /// `task(id:)` 的值會進 SwiftUI 的 diff 記錄，完整 key 不該在那裡出現。
-    private var cloudProbeToken: String {
-        let key = naki.settings.cloudAPIKey
-        let fingerprint = key.isEmpty ? "none" : "\(key.count):\(String(key.suffix(4)))"
-        return "\(naki.settings.cloudInferenceEnabled)|\(naki.settings.cloudServerURL)|\(fingerprint)"
-    }
+    private var cloudProbeToken: UInt64 { naki.settings.cloudProbeRevision }
 
     /// 自動探測雲端可用性。
     ///
@@ -290,27 +340,17 @@ struct AdvancedSettingsSheet: View {
     /// `task(id:)` 在 token 變動時會取消上一個 task，所以前面那段 sleep 同時也是
     /// debounce——打字過程中不會每個字元都打一次伺服器。
     private func autoProbeCloud() async {
-        cloudProbeFailure = nil
-        guard naki.settings.cloudInferenceEnabled else { cloudKeyStatus = nil; return }
+        guard !Task.isCancelled else { return }
+        let request = probe.begin(revision: cloudProbeToken, manual: false)
+        guard naki.settings.cloudInferenceEnabled else { return }
         let key = naki.settings.cloudAPIKey.trimmingCharacters(in: .whitespaces)
-        guard !key.isEmpty else { cloudKeyStatus = nil; return }
+        guard !key.isEmpty else { return }
 
         try? await Task.sleep(for: .milliseconds(700))
-        guard !Task.isCancelled else { return }
-
-        cloudProbing = true
-        defer { cloudProbing = false }
+        guard !Task.isCancelled, probe.update(.probing, for: request, revision: cloudProbeToken) else { return }
         let result = await naki.actions.probeCloud(baseURL: naki.settings.cloudServerURL, key: key)
         guard !Task.isCancelled else { return }
-        switch result {
-        case .ok(let status, let models):
-            cloudKeyStatus = status
-            // 順手把模型清單也帶回來，模型欄的下拉就不必再按一次「測試連線」
-            if let models { cloudModels = models }
-        case .invalidURL, .failed:
-            cloudKeyStatus = nil
-            cloudProbeFailure = result
-        }
+        probe.update(.automatic(result), for: request, revision: cloudProbeToken)
     }
 
     /// 方案／到期／今日用量。只有在雲端開著且真的查到時才出現。
@@ -323,9 +363,9 @@ struct AdvancedSettingsSheet: View {
                         .font(.caption)
                         .fontWeight(.semibold)
                     Spacer()
-                    if cloudProbing {
+                    if cloudPhase == .probing || cloudPhase == .testing {
                         ProgressView().controlSize(.small)
-                    } else if cloudKeyStatus != nil {
+                    } else if cloudPhase.keyStatus != nil {
                         HStack(spacing: PanelLayout.Spacing.s4) {
                             Circle().fill(PanelLayout.success).frame(width: 6, height: 6)
                             Text("使用中").font(.caption2)
@@ -333,7 +373,7 @@ struct AdvancedSettingsSheet: View {
                     }
                 }
 
-                if let s = cloudKeyStatus {
+                if let s = cloudPhase.keyStatus {
                     keyRow("方案", Text(verbatim: s.plan.isEmpty ? "—" : s.plan))
                     if !s.expiresAtRaw.isEmpty {
                         keyRow("到期時間", expiryText(s))
@@ -355,14 +395,14 @@ struct AdvancedSettingsSheet: View {
                     if s.rpm > 0 || s.topK > 0 {
                         keyRow("限額", limitText(rpm: Int(s.rpm.rounded()), topK: s.topK))
                     }
-                } else if let failure = cloudProbeFailure {
+                } else if let failure = cloudPhase.failure {
                     // 查不到就說查不到。留白會讓人以為「這個方案沒有額度資訊」，
                     // 而實際上多半是 key 打錯或伺服器連不上。
                     probeFailureText(failure)
                         .font(.caption2)
                         .foregroundStyle(PanelLayout.warning)
                         .fixedSize(horizontal: false, vertical: true)
-                } else if !cloudProbing {
+                } else if cloudPhase != .probing && cloudPhase != .testing {
                     Text("填入 API Key 後會自動查詢方案與今日用量。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -408,19 +448,12 @@ struct AdvancedSettingsSheet: View {
     }
 
     private func runCloudConnectionTest() {
-        cloudTestRunning = true
-        cloudTest = nil
+        let request = probe.begin(revision: cloudProbeToken, manual: true)
         Task {
-            defer { cloudTestRunning = false }
+            guard probe.update(.testing, for: request, revision: cloudProbeToken) else { return }
             let result = await naki.actions.testCloudConnection(
                 baseURL: naki.settings.cloudServerURL, key: naki.settings.cloudAPIKey)
-            if case .ok(_, let models, let key) = result {
-                cloudModels = models   // 餵給模型欄的下拉（見 cloudModelRow）
-                // 手動測試也把金鑰狀態帶回來：否則按了按鈕卻看不到方案／用量，
-                // 會以為那張卡片壞了。
-                cloudKeyStatus = key
-            }
-            cloudTest = result
+            probe.update(.manual(result), for: request, revision: cloudProbeToken)
         }
     }
 
@@ -713,14 +746,14 @@ struct AdvancedSettingsSheet: View {
                     .foregroundStyle(.secondary)
 
                 HStack {
-                    Button(cloudTestRunning ? "測試中…" : "測試連線") {
+                    Button(cloudPhase == .testing ? "測試中…" : "測試連線") {
                         runCloudConnectionTest()
                     }
                     .buttonStyle(.bordered)
-                    .disabled(cloudTestRunning)
+                    .disabled(cloudPhase == .testing)
                     .accessibilityIdentifier("cloud-test-button")
 
-                    if let result = cloudTest {
+                    if case .manual(let result) = cloudPhase {
                         cloudTestText(result)
                             .font(.caption)
                             .foregroundStyle(.secondary)

@@ -155,14 +155,18 @@ final class ObservedMatchSidsParserTests: XCTestCase {
         let parser = LiqiParser()
         let spec = LiqiRequestBuilder.startUnifiedMatch(matchSid: "naki-guess")
 
-        // Naki 號段（60000+）＝ 這是我們自己送出去的
-        _ = parser.parse(Data(LiqiEncoder.encodeRequest(
-            method: spec.method, payload: spec.payload,
-            msgId: LiqiMsgIdAllocator.rangeStart)))
-        for _ in 0..<8 { await Task.yield() }
+        // 自送以配發器登記為準。相同高號撤銷後必須能代表客戶端自己的排隊。
+        let allocator = LiqiMsgIdAllocator.shared
+        let id = allocator.next()
+        defer { allocator.revoke(id) }
+        let request = Data(spec.encoded(msgId: id))
+        _ = parser.parse(request)
 
         XCTAssertTrue(ObservedMatchSids.shared.observations.isEmpty,
                       "Naki 自己送的猜測值不得被記成觀察結果")
+        allocator.revoke(id)
+        _ = parser.parse(request)
+        XCTAssertEqual(ObservedMatchSids.shared.latest?.sid, "naki-guess")
     }
 
     /// 遊戲自己送的（低位遞增 msgId）才是真憑據

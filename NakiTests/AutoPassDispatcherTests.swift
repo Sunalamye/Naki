@@ -59,6 +59,25 @@ final class AutoPassDispatcherTests: XCTestCase {
         XCTAssertNotNil(store.latest, "latest 仍保留，供診斷用")
     }
 
+    @MainActor
+    func testAcceptedPassConsumesOnlyOriginalSequenceEvenWhenModeChangesDuringSend() async {
+        for rotate in [false, true] {
+            let (store, sequence) = storeWithCallOpportunity()
+            var current = true
+            let result = await AutoPassDispatcher.send(sequence: sequence, store: store, policy: noDelay,
+                isCurrent: { current }, send: {
+                    current = false
+                    if rotate {
+                        store.record(seat: 0, operations: [LiqiOperation(type: .pon)],
+                                     timeFixed: 5000, contextTile: "2m", source: "ActionDiscardTile")
+                    }
+                    return self.result(success: true)
+                })
+            XCTAssertEqual(result, rotate ? .superseded : .handled(attempts: 1))
+            XCTAssertEqual(store.pending?.contextTile, rotate ? "2m" : nil)
+        }
+    }
+
     /// 第一次失敗、第二次成功 → 仍然只在成功那次 markHandled
     @MainActor
     func testRetriesUntilSuccess() async {

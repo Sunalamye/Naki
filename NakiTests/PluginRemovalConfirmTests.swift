@@ -34,6 +34,17 @@ final class PluginRemovalConfirmTests: XCTestCase {
     }
 
     // §5 WP-C 3：逾時只收起仍是同一目標的確認面；逾時常數是 4 秒。
+    func testConfirmChecksDeadlineEvenIfTimerHasNotRun() {
+        var removal = RemovalConfirm()
+        for seconds in [-1.0, 4.0, 5.0] {
+            removal.arm("a", now: t0)
+            XCTAssertFalse(removal.confirm("a", now: at(seconds)))
+            XCTAssertNil(removal.pending)
+        }
+        removal.arm("a", now: t0)
+        XCTAssertTrue(removal.confirm("a", now: at(3.999)))
+    }
+
     func testExpireClearsOnlyTheSameTarget() {
         XCTAssertEqual(RemovalConfirm.timeout, .seconds(4))
         var r = RemovalConfirm()

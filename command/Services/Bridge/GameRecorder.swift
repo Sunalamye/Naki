@@ -47,17 +47,27 @@ final class GameRecorder {
             systemLog("[錄影] 丟棄未完成的對局 \(id)（\(buffer.count) 個事件，沒有 end_game）")
         }
         buffer = []
-        gameId = LogManager.sessionStampFormatter.string(from: Date())
+        // 時間戳只到秒，同一秒內可能終止再開局。
+        gameId = LogManager.sessionStampFormatter.string(from: Date()) + "-" + UUID().uuidString
     }
 
     func record(_ event: [String: Any]) {
         guard gameId != nil else { return }
         var event = event
+        // 只保存重建牌局需要的快照資料，連線當下的操作權與重連訊號不寫入錄影。
+        event.removeValue(forKey: MJAIEventKey.oplistSequence)
+        event.removeValue(forKey: MJAIEventKey.resumesGame)
         if event["type"] as? String == "start_game" {
             // 與雲端上傳同一套佔位名；錄影會被 replay、分享，不留他人暱稱
             event["names"] = KyokuStreamAccumulator.apiEvent(event, is3P: false)["names"]
         }
         buffer.append(event)
+    }
+
+    /// 重新收到完整局首時，與歷史一起撤回這一局的舊版本，保留已結束的各局。
+    func truncate(to count: Int) {
+        guard gameId != nil, (0..<buffer.count).contains(count) else { return }
+        buffer.removeSubrange(count...)
     }
 
     /// 收到 `end_game` 時呼叫；把整局寫成一個 JSONL 檔
@@ -71,14 +81,14 @@ final class GameRecorder {
         let url = directory.appendingPathComponent("\(id).mjai.jsonl")
         var text = ""
         for event in buffer {
-            // 一行一個事件。單一事件序列化失敗時跳過那一行而不是整局作廢——
-            // 少一個事件的錄影仍然有用，沒有錄影就什麼都沒有。
-            guard let data = try? JSONSerialization.data(withJSONObject: event,
+            // 先完整編碼才原子寫入，以免遺失單一局首或結算。
+            guard JSONSerialization.isValidJSONObject(event),
+                  let data = try? JSONSerialization.data(withJSONObject: event,
                                                          options: [.sortedKeys]),
                   let line = String(data: data, encoding: .utf8)
             else {
-                systemLog("[錄影] 事件序列化失敗，已跳過一行")
-                continue
+                systemLog("[錄影] 事件序列化失敗，取消寫入不完整的對局")
+                return nil
             }
             text += line + "\n"
         }

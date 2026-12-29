@@ -20,11 +20,16 @@ private final class StubEngine: MahjongBot {
                                supports3P: false, isLocal: true)
     /// 依呼叫順序回放；用完回 nil（非決策點）
     var script: [BotReaction] = []
+    var failNext = false
     private(set) var reactCalls = 0
     private(set) var resetCalls = 0
 
     func react(events: [[String: Any]]) async throws -> BotReaction? {
         reactCalls += 1
+        if failNext {
+            failNext = false
+            throw NativeBotError.invalidEvent
+        }
         return script.isEmpty ? nil : script.removeFirst()
     }
 
@@ -43,8 +48,11 @@ private final class TaskBox: @unchecked Sendable {
 @MainActor
 final class CloudBotTests: XCTestCase {
 
+    private var sequence: UInt64 = 0
+
     private func makeCloudBot(local: StubEngine, enabled: Bool = true,
-                              model4P: String = "4p-x") -> CloudBot {
+                              model4P: String = "4p-x", now: @escaping () -> Date = Date.init,
+                              canDecline: @escaping () -> Bool = { false }) -> CloudBot {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CloudMockURLProtocol.self]
         return CloudBot(
@@ -55,7 +63,8 @@ final class CloudBotTests: XCTestCase {
                                      apiKey: "SECRETKEY",
                                      model4P: model4P, model3P: "")
             },
-            clientConfiguration: config)
+            serverAuthorization: { _ in true }, canDecline: canDecline,
+            clientConfiguration: config, now: now)
     }
 
     private func localDahai(_ pai: String) -> BotReaction {
@@ -76,7 +85,10 @@ final class CloudBotTests: XCTestCase {
     private func decide(_ bot: CloudBot, local: StubEngine,
                         reaction: BotReaction? = nil) async throws -> BotReaction? {
         if let reaction { local.script.append(reaction) }
-        return try await bot.react(events: [["type": "tsumo", "actor": 0, "pai": "1m"]])
+        sequence += 1
+        return try await bot.react(events: [
+            ["type": "tsumo", "actor": 0, "pai": "1m", MJAIEventKey.oplistSequence: sequence]
+        ])
     }
 
     // MARK: identity
@@ -97,6 +109,7 @@ final class CloudBotTests: XCTestCase {
                     CloudInferenceConfig(enabled: true, baseURL: "http://mock.test",
                                          apiKey: "SECRETKEY", model4P: "4p-x", model3P: model3P)
                 },
+                serverAuthorization: { _ in true },
                 clientConfiguration: config)
             try await feedOpening(bot)
             _ = try await decide(bot, local: local, reaction: localDahai("1m"))
@@ -384,7 +397,7 @@ final class CloudBotTests: XCTestCase {
         try await feedOpening(bot)
 
         local.script.append(localDahai("1m"))
-        let decision = Task { try await bot.react(events: [["type": "tsumo", "actor": 0, "pai": "1m"]]) }
+        let decision = Task { try await decide(bot, local: local) }
         for _ in 0..<400 where CloudMockURLProtocol.captured.count < 2 {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -414,7 +427,7 @@ final class CloudBotTests: XCTestCase {
         let box = TaskBox()
         CloudMockURLProtocol.onRequest = { count in if count == 2 { box.task?.cancel() } }
         local.script.append(localDahai("1m"))
-        let decision = Task { try await bot.react(events: [["type": "tsumo", "actor": 0, "pai": "1m"]]) }
+        let decision = Task { try await decide(bot, local: local) }
         box.task = decision
         let cancelled = try await decision.value
         CloudMockURLProtocol.onRequest = nil
@@ -441,6 +454,184 @@ final class CloudBotTests: XCTestCase {
             XCTAssertEqual(result?.source, "cloud:4p-x", "Retry-After: \(header) 應視同缺席並重試")
             XCTAssertEqual(CloudMockURLProtocol.captured.count, 3)
         }
+    }
+
+    func testReplayBudgetIsConsumedEvenIfLocalThrows() async throws {
+        CloudMockURLProtocol.reset(script: [(200, #"{"reaction":{"type":"dahai","pai":"5p"}}"#, [:])])
+        let local = StubEngine()
+        let bot = makeCloudBot(local: local)
+        try await feedOpening(bot)
+        bot.suppressCloud(forNextEvents: 1)
+        local.failNext = true
+        do {
+            _ = try await decide(bot, local: local)
+            XCTFail("本地錯誤必須往上傳")
+        } catch NativeBotError.invalidEvent {}
+        XCTAssertTrue(CloudMockURLProtocol.captured.isEmpty)
+        let live = try await decide(bot, local: local, reaction: localDahai("1m"))
+        XCTAssertEqual(live?.source, "cloud:4p-x")
+        XCTAssertEqual(CloudMockURLProtocol.captured.count, 1)
+    }
+
+    func testHybridWithoutSequenceKeepsLocalDecisionButNeverCallsCloud() async throws {
+        CloudMockURLProtocol.reset(script: [])
+        let local = StubEngine()
+        let bot = makeCloudBot(local: local)
+        try await feedOpening(bot)
+        local.script = [localDahai("1m")]
+        let result = try await bot.react(events: [["type": "tsumo", "actor": 0, "pai": "1m"]])
+        XCTAssertEqual(result?.source, "local")
+        XCTAssertTrue(CloudMockURLProtocol.captured.isEmpty)
+        XCTAssertEqual(bot.fallbackStreak, 0)
+    }
+
+    func testOwnDaiminkanAndEmptyDecisionCannotTriggerCloud() async throws {
+        CloudMockURLProtocol.reset(script: [])
+        let local = StubEngine()
+        let bot = makeCloudBot(local: local)
+        try await feedOpening(bot)
+        local.script = [localDahai("5p")]
+        let empty = BotReaction(action: nil, recommendations: [], source: "local")
+        let first = try await bot.react(events: [
+            ["type": "dahai", "actor": 1, "pai": "1m", MJAIEventKey.oplistSequence: UInt64(7)],
+            ["type": "daiminkan", "actor": 0, "pai": "1m", "consumed": ["1m", "1m", "1m"]]
+        ])
+        XCTAssertNil(first)
+        let second = try await decide(bot, local: local, reaction: empty)
+        XCTAssertNil(second)
+        XCTAssertTrue(CloudMockURLProtocol.captured.isEmpty)
+        XCTAssertFalse(bot.cloudDegraded)
+        XCTAssertEqual(bot.fallbackStreak, 0)
+    }
+
+    func testMissingReactionWithRankedNoneKeepsLocalDecision() async throws {
+        let missing = #"{"candidates":[{"action":"none","prob":1.0}]}"#
+        let explicit = #"{"reaction":null,"candidates":[{"action":"none","prob":1.0}]}"#
+        CloudMockURLProtocol.reset(script: [(200, missing, [:]), (200, explicit, [:])])
+        let local = StubEngine()
+        let bot = makeCloudBot(local: local, canDecline: { true })
+        try await feedOpening(bot)
+        local.script = [localDahai("5p"), localDahai("5p")]
+        var claim: [[String: Any]] = [
+            ["type": "dahai", "actor": 1, "pai": "5p", "tsumogiri": true,
+             MJAIEventKey.oplistSequence: UInt64(9)]
+        ]
+        let absent = try await bot.react(events: claim)
+        XCTAssertEqual(absent?.source, "local")
+        claim[0][MJAIEventKey.oplistSequence] = UInt64(10)
+        let valid = try await bot.react(events: claim)
+        XCTAssertEqual(valid?.source, "cloud:4p-x")
+        XCTAssertEqual(valid?.action?["type"] as? String, "none")
+        XCTAssertEqual(CloudMockURLProtocol.captured.count, 2)
+    }
+
+    func testNullWithRankedPassOnlyWorksForARealClaim() async throws {
+        let response = #"{"reaction":null,"candidates":[{"action":"none","prob":0.82},{"action":"pon","prob":0.18}]}"#
+        CloudMockURLProtocol.reset(script: [(200, response, [:]), (200, response, [:]),
+            (200, #"{"reaction":null,"candidates":[{"action":"pon","prob":0.82},{"action":"none","prob":0.18}]}"#, [:])])
+        let local = StubEngine()
+        var mayPass = true
+        let bot = makeCloudBot(local: local, canDecline: { mayPass })
+        try await feedOpening(bot)
+        var claim: [[String: Any]] = [["type": "dahai", "actor": 1, "pai": "5p", "tsumogiri": true,
+                                       MJAIEventKey.oplistSequence: UInt64(9)]]
+        local.script = [localDahai("5p")]
+        let passed = try await bot.react(events: claim)
+        XCTAssertEqual(passed?.source, "cloud:4p-x")
+        XCTAssertEqual(passed?.action?["type"] as? String, "none")
+        XCTAssertEqual(passed?.recommendations.first?.actionType, Recommendation.ActionType.none)
+        XCTAssertEqual(passed?.recommendations.first?.probability, 0.82)
+        mayPass = false
+        let own = try await decide(bot, local: local, reaction: localDahai("1m"))
+        XCTAssertEqual(own?.source, "local")
+        mayPass = true
+        claim[0][MJAIEventKey.oplistSequence] = UInt64(10)
+        local.script = [localDahai("5p")]
+        let ambiguous = try await bot.react(events: claim)
+        XCTAssertEqual(ambiguous?.source, "local")
+        XCTAssertEqual(CloudMockURLProtocol.captured.count, 3)
+    }
+
+    func testModelChangedDuringRequestDiscardsPreviousAnswer() async throws {
+        let reply = #"{"reaction":{"type":"dahai","pai":"1p"}}"#
+        CloudMockURLProtocol.reset(script: [(200, reply, [:]), (200, reply, [:])])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CloudMockURLProtocol.self]
+        let local = StubEngine()
+        let bot = CloudBot(local: local, playerId: 0, is3P: false, configProvider: {
+            CloudInferenceConfig(enabled: true, baseURL: "http://mock.test", apiKey: "TESTONLY",
+                                 model4P: CloudMockURLProtocol.captured.isEmpty ? "old" : "new", model3P: "")
+        }, serverAuthorization: { $0 == 8 || $0 == 9 }, clientConfiguration: config)
+        try await feedOpening(bot)
+        local.script = [localDahai("5p"), localDahai("5p")]
+        let stale = try await bot.react(events: [
+            ["type": "tsumo", "actor": 0, "pai": "5p", MJAIEventKey.oplistSequence: UInt64(8)]
+        ])
+        XCTAssertEqual(stale?.source, "local")
+        XCTAssertEqual(bot.fallbackStreak, 0)
+        XCTAssertFalse(bot.cloudDegraded)
+        let current = try await bot.react(events: [
+            ["type": "tsumo", "actor": 0, "pai": "5p", MJAIEventKey.oplistSequence: UInt64(9)]
+        ])
+        XCTAssertEqual(current?.source, "cloud:new")
+        XCTAssertEqual(CloudMockURLProtocol.captured.count, 2)
+    }
+
+    func testAuthorizationLostDuringReachSkipsFollowUpAndDoesNotTripBreaker() async throws {
+        CloudMockURLProtocol.reset(script: [(200, #"{"reaction":{"type":"reach"}}"#, [:])])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CloudMockURLProtocol.self]
+        let local = StubEngine()
+        let bot = CloudBot(local: local, playerId: 0, is3P: false, configProvider: {
+            CloudInferenceConfig(enabled: true, baseURL: "http://mock.test",
+                                 apiKey: "TESTONLY", model4P: "4p-x", model3P: "")
+        }, serverAuthorization: { $0 == 8 && CloudMockURLProtocol.captured.isEmpty }, clientConfiguration: config)
+        try await feedOpening(bot)
+        local.script = [localDahai("5p")]
+        let result = try await bot.react(events: [
+            ["type": "tsumo", "actor": 0, "pai": "5p", MJAIEventKey.oplistSequence: UInt64(8)]
+        ])
+        XCTAssertEqual(result?.source, "local")
+        XCTAssertEqual(CloudMockURLProtocol.captured.count, 1)
+        XCTAssertEqual(bot.fallbackStreak, 0)
+        XCTAssertFalse(bot.cloudDegraded)
+    }
+
+    func testAnonymousValidationReportAndNoticeDeduplication() async throws {
+        let code = "quota_" + UUID().uuidString
+        let body = #"{"reaction":{"type":"dahai","pai":"5p"},"message":{"code":"\#(code)","level":"warn","text":"PrivateEcho SECRETKEY"}}"#
+        CloudMockURLProtocol.reset(script: [
+            (200, body, [:]), (200, body, [:]), (200, body, [:]),
+            (422, #"{"error":"PrivateEcho SECRETKEY"}"#, [:])
+        ])
+        let local = StubEngine()
+        let bot = makeCloudBot(local: local)
+        // 記憶體日誌以 main.async 發佈，等同一佇列的屏障再讀，不能用固定 sleep 猜時序。
+        func flushLog() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        func notices() -> Int { LogManager.shared.entries.filter { $0.message.contains(code) }.count }
+        try await feedOpening(bot)
+        for _ in 0..<2 { _ = try await decide(bot, local: local, reaction: localDahai("1m")) }
+        await flushLog()
+        XCTAssertEqual(notices(), 1)
+        try await feedOpening(bot)
+        _ = try await decide(bot, local: local, reaction: localDahai("1m"))
+        await flushLog()
+        XCTAssertEqual(notices(), 2)
+        let value = try await decide(bot, local: local, reaction: localDahai("1m"))
+        XCTAssertEqual(value?.source, "local")
+        XCTAssertTrue(bot.cloudDegraded)
+        await flushLog()
+        let logs = LogManager.shared.entries.suffix(35).map(\.message)
+        XCTAssertTrue(logs.contains { $0.contains("HTTP 422 events=4 tail=start_game start_kyoku tsumo tsumo") })
+        XCTAssertFalse(logs.contains { $0.contains("PrivateEcho") })
+        XCTAssertEqual(CloudBot.eventSummary([["type": "tsumo", "actor": 2, "pai": "5pr"],
+                                              ["type": "PrivateEcho", "name": "sensitive"]]), "events=2 tail=tsumo ?")
+        XCTAssertNil(CloudServerNotice(["code": "bad\nline"], key: ""))
+        XCTAssertNil(CloudServerNotice(["code": "echoSECRETKEY"], key: "SECRETKEY"))
     }
 
     // MARK: 重連重放抑制
@@ -489,6 +680,7 @@ final class CloudBotTests: XCTestCase {
                                      apiKey: "SECRETKEY",
                                      model4P: model, model3P: "")
             },
+            serverAuthorization: { _ in true },
             clientConfiguration: config)
         try await feedOpening(bot)
         XCTAssertEqual(bot.cloudFallbackStreak, 0)
@@ -717,5 +909,37 @@ final class CloudBotTests: XCTestCase {
         let result = try await decide(bot, local: local, reaction: localDahai("1m"))
         XCTAssertEqual(result?.source, "local")
         XCTAssertTrue(CloudMockURLProtocol.captured.isEmpty)
+    }
+}
+
+extension CloudBotTests {
+    func testReachBackoffCountsWholeDecisionsAndResetsOnlyAfterSuccess() async throws {
+        let reach = (200, #"{"reaction":{"type":"reach","actor":0},"candidates":[],"model":"4p-x"}"#, [String: String]())
+        let failure = (503, #"{"error":"fixture"}"#, [String: String]())
+        let discard = (200, #"{"reaction":{"type":"dahai","actor":0,"pai":"1m"},"model":"4p-x"}"#, [String: String]())
+        defer { CloudMockURLProtocol.reset(script: []) }
+        let local = StubEngine()
+        var instant = Date(timeIntervalSince1970: 100)
+        let bot = makeCloudBot(local: local, now: { instant })
+        try await feedOpening(bot)
+
+        func attempt(after seconds: TimeInterval, _ responses: [(Int, String, [String: String])],
+                     success: Bool = false) async throws {
+            instant.addTimeInterval(seconds)
+            CloudMockURLProtocol.reset(script: responses)
+            let answer = try await decide(bot, local: local, reaction: localDahai("1m"))
+            XCTAssertEqual(CloudMockURLProtocol.captured.count, responses.count)
+            XCTAssertEqual(answer?.source.hasPrefix("cloud:"), success)
+            XCTAssertEqual(bot.cloudDegraded, !success)
+        }
+
+        try await attempt(after: 0, [reach, failure])
+        try await attempt(after: 4, [])
+        try await attempt(after: 1, [reach, failure])
+        try await attempt(after: 9, [])
+        try await attempt(after: 1, [reach, discard], success: true)
+        XCTAssertEqual(bot.fallbackStreak, 0)
+        try await attempt(after: 0, [failure])
+        try await attempt(after: 5, [discard], success: true)
     }
 }

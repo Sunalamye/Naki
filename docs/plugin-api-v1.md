@@ -29,7 +29,9 @@ window.__nakiPlugins.register({
 });
 ```
 
-放進 Naki 的插件目錄（macOS：`~/Library/Application Support/Naki/Plugins/<id>/`，非 sandbox），在**插件頁面**（工具列拼圖圖示）打開開關即可——**熱插拔，開關當下即時生效、免重新載入頁面**（2026-08-10 起）。頁面 reload 後也會照開關狀態自動還原。
+把插件放進 Naki 的插件目錄（macOS 為 `~/Library/Application Support/Naki/Plugins/<id>/`），在工具列的拼圖頁面啟用。一般插件可以立即啟用、停用和更新。下次載入頁面時，Naki 會依照儲存的開關與設定重新建立插件。
+
+**宣告 `sendGuard` 的插件從頁面載入時開始執行。** 啟用、更新、改設定與診斷重新注入都會保留當前實例，等下次完整載入頁面再套用新版本。即使新 manifest 移除了該宣告，也要先尊重已載入實例的守衛。停用會立即移除實例，已觸發的頁面守衛保留到重載。
 
 ---
 
@@ -291,7 +293,7 @@ manifest 宣告 schema，Naki 設定頁按 schema 自動渲染 UI，值存在 Na
 - 型別只有 `string` / `number` / `boolean`。不做巢狀、不做 enum。
 - schema 無效（未知型別、`default` 與 `type` 不符）＝ manifest 無效 ⇒ **整個插件不載入**。
 - 讀取：`ctx.settings.displayName`（唯讀快照，帶 default 與使用者覆寫值）。manifest 沒宣告 `settings` 時 `ctx.settings` 不存在。
-- **改設定要重載頁面才生效**，與啟用開關同語意（不做熱更新）。
+- 設定會先保存。一般插件啟用中會用新設定重新註冊，停用中則在下次啟用時讀取。宣告 `sendGuard` 的插件會在下一次載入遊戲頁面時套用。
 - **不要用頁面 `localStorage` 存設定**：那與遊戲同一個 storage 混居，Naki 看不見、UI 管不到。
 
 ---

@@ -66,10 +66,11 @@ final class LiqiParserFailureTests: XCTestCase {
     }
 
     /// `ActionNewRound`（liqi.json：1=chang, 2=ju, 3=ben, 4=tiles, 6=scores, 8=liqibang）
-    private func newRoundPayload(scores: LiqiField?, tiles: [String] = LiqiParserFailureTests.hand13) -> [UInt8] {
+    private func newRoundPayload(scores: LiqiField?, tiles: [String] = LiqiParserFailureTests.hand13,
+                                 dealer: Int = 0) -> [UInt8] {
         var fields: [LiqiField] = [
             .varint(field: 1, value: 0),
-            .varint(field: 2, value: 0),
+            .varint(field: 2, value: UInt64(dealer)),
             .varint(field: 3, value: 0)
         ]
         fields += tiles.map { .string(field: 4, value: $0) }
@@ -505,13 +506,31 @@ final class LiqiParserFailureTests: XCTestCase {
         }
     }
 
+    func testSeatAndAllOpeningTilesMustMatchBeforeResumingAfterReconnect() {
+        let scores = LiqiField.bytes(field: 6, value: packed([25000, 25000, 25000, 25000]))
+        for (dealer, tiles) in [(Self.ownSeat, Self.hand13), (0, Self.hand13 + ["5p"]),
+                                (Self.ownSeat, Self.hand13 + ["8z"]), (0, Array(Self.hand13.dropFirst()) + ["?"])] {
+            let (bridge, state) = makeBridge()
+            authenticate(bridge)
+            XCTAssertNil(bridge.parse(actionPrototypeFrame(name: "ActionNewRound",
+                data: newRoundPayload(scores: scores, tiles: tiles, dealer: dealer))))
+            XCTAssertEqual(state.blocking?.site, "ActionNewRound.tiles")
+            bridge.reset()
+            XCTAssertNil(bridge.parse(discardFrame(seat: 1, tile: "1p")))
+            let next = bridge.parse(actionPrototypeFrame(name: "ActionNewRound", data: newRoundPayload(scores: scores)))
+            XCTAssertEqual(next?.last?["pai"] as? String, "?")
+            XCTAssertNil(state.blocking)
+            XCTAssertEqual(bridge.parse(discardFrame(seat: 1, tile: "1p"))?.first?["type"] as? String, "dahai")
+        }
+    }
+
     func testNewRoundWithFullHandStillStarts() {
         let (bridge, state) = makeBridge()
         authenticate(bridge)
         let events = bridge.parse(actionPrototypeFrame(
             name: "ActionNewRound",
             data: newRoundPayload(scores: .bytes(field: 6, value: packed([25000, 25000, 25000, 25000])),
-                                  tiles: Self.hand13 + ["5p"])))
+                                  tiles: Self.hand13 + ["5p"], dealer: Self.ownSeat)))
 
         XCTAssertNotNil(events?.first { ($0["type"] as? String) == "start_kyoku" })
         XCTAssertNil(state.blocking)
@@ -985,6 +1004,20 @@ final class LiqiParserFailureTests: XCTestCase {
         XCTAssertEqual(SelfActionEchoTracker.shared.count, before + 1)
     }
 
+    func testBlockedRoundOnlyAllowsOwnExplicitHora() {
+        let operations = LiqiOperationStore()
+        let (bridge, _) = makeBridge(operations: operations)
+        authenticate(bridge)
+        _ = bridge.parse(actionPrototypeFrame(name: "ActionNewRound",
+            data: newRoundPayload(scores: .bytes(field: 6, value: [0xff]))))
+        for (seat, offered, expected) in [(Self.ownSeat, [3], []), (1, [9], []), (Self.ownSeat, [3, 9], [9])] {
+            let choices: [LiqiField] = offered.map { .message(field: 2, fields: [.int(field: 1, value: $0)]) }
+            let op = LiqiField.message(field: 4, fields: [.int(field: 1, value: seat)] + choices)
+            _ = bridge.parse(discardFrame(seat: 1, tile: "5p", extra: [op]))
+            XCTAssertEqual(operations.pending?.rawTypes.map(Int.init) ?? [], expected)
+        }
+    }
+
     func testOplistStillRecordedWhileStartKyokuIsBlocked() {
         let operations = LiqiOperationStore()
         let (bridge, _) = makeBridge(operations: operations)
@@ -1110,7 +1143,7 @@ final class LiqiParserFailureTests: XCTestCase {
 
         let events = bridge.parse(actionPrototypeFrame(
             name: "ActionNewRound",
-            data: newRoundPayload(scores: .bytes(field: 6, value: packed([35000, 35000, 35000])))))
+            data: newRoundPayload(scores: .bytes(field: 6, value: packed([35000, 35000, 35000])), dealer: 1)))
 
         let startKyoku = events?.first { ($0["type"] as? String) == "start_kyoku" }
         XCTAssertEqual(startKyoku?["scores"] as? [Int], [35000, 35000, 35000, 0])
@@ -1179,9 +1212,10 @@ final class LiqiParserFailureTests: XCTestCase {
         XCTAssertEqual(state.blocking?.site, "GameSnapshot.players.score")
     }
 
-    func testGameSnapshotSeatBeyondPlayerCountLeavesAllHandsUnknown() {
-        let (event, _) = snapshotStartKyoku(seatList: [2, 3, 4, 5, accountId], scores: [1, 2, 3, 4], msgId: 96)
-        XCTAssertEqual(event?["tehais"] as? [[String]], [unknownHand, unknownHand, unknownHand, unknownHand])
+    func testGameSnapshotSeatBeyondPlayerCountDoesNotStartAGame() {
+        let (event, state) = snapshotStartKyoku(seatList: [2, 3, 4, 5, accountId], scores: [1, 2, 3, 4], msgId: 96)
+        XCTAssertNil(event)
+        XCTAssertEqual(state.blocking?.site, "ResAuthGame.seat_list")
     }
 
     // MARK: - 重連 actions 缺 ActionNewRound（Akagi 982ff48）
@@ -1232,7 +1266,9 @@ final class LiqiParserFailureTests: XCTestCase {
         let withSnapshot = restoreEvents(hands: ["9s"], actions: actions)
         let replayOnly = restoreEvents(hands: [], snapshot: false, actions: actions)
 
-        XCTAssertEqual(types(withSnapshot), ["start_kyoku", "dahai"])
+        XCTAssertEqual(types(withSnapshot), ["start_kyoku", "tsumo", "dahai"])
+        XCTAssertEqual(withSnapshot[1]["actor"] as? Int, 0)
+        XCTAssertEqual(withSnapshot[1]["pai"] as? String, "?")
         XCTAssertEqual(types(withSnapshot), types(replayOnly))
         XCTAssertEqual(withSnapshot.first?["tehais"] as? [[String]], replayOnly.first?["tehais"] as? [[String]],
                        "手牌來自 ActionNewRound，不是 snapshot")

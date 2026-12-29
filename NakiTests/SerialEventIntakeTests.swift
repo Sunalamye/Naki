@@ -90,3 +90,20 @@ final class SerialEventIntakeTests: XCTestCase {
         withExtendedLifetime(intake) {}
     }
 }
+
+extension SerialEventIntakeTests {
+    @MainActor
+    func testRoundBoundaryRunsBetweenTwoEventsWithoutCreatingAnEvent() async {
+        var seen: [Int] = []
+        let intake = SerialEventIntake { event in
+            await Task.yield()
+            seen.append(event["id"] as? Int ?? -1)
+        }
+        intake.yield(["id": 1])
+        intake.afterPendingEvents { seen.append(2) }
+        intake.yield(["id": 3])
+        let end = ContinuousClock.now.advanced(by: .seconds(1))
+        while seen.last != 3 && ContinuousClock.now < end { await Task.yield() }
+        withExtendedLifetime(intake) { XCTAssertEqual(seen, [1, 2, 3]) }
+    }
+}

@@ -54,13 +54,22 @@ enum CloudDecisionMapper {
                                      reachDiscard: String?) -> [Recommendation]? {
         guard let type = reaction["type"] as? String else { return nil }
 
+        let consumed = reaction["consumed"] as? [String]
+        let meldTile = reaction["pai"] as? String
+        if ["chi", "pon", "ankan", "kakan", "daiminkan"].contains(type) {
+            if let meldTile, LiqiTile.majsoul(fromMJAI: meldTile) == nil { return nil }
+            if reaction["consumed"] != nil {
+                guard let consumed, !consumed.isEmpty,
+                      consumed.allSatisfy({ LiqiTile.majsoul(fromMJAI: $0) != nil }) else { return nil }
+            }
+        }
         switch type {
         case "dahai":
-            guard let pai = reaction["pai"] as? String else { return nil }
+            guard let pai = reaction["pai"] as? String, LiqiTile.majsoul(fromMJAI: pai) != nil else { return nil }
             return [Recommendation(tile: pai, probability: prob, actionType: .discard)]
 
         case "reach":
-            guard let discard = reachDiscard else { return nil }
+            guard let discard = reachDiscard, LiqiTile.majsoul(fromMJAI: discard) != nil else { return nil }
             return [
                 Recommendation(tile: "reach", probability: prob, actionType: .riichi),
                 Recommendation(tile: discard, probability: prob, actionType: .discard),
@@ -69,7 +78,7 @@ enum CloudDecisionMapper {
         case "pon":
             let detail = (reaction["pai"] as? String).map { L10n.text("碰 \($0)") }
             return [Recommendation(tile: "pon", probability: prob, actionType: .pon,
-                                   detail: detail)]
+                                   detail: detail, consumed: consumed, meldTile: meldTile)]
 
         case "chi":
             guard let pai = reaction["pai"] as? String,
@@ -84,7 +93,7 @@ enum CloudDecisionMapper {
             return [Recommendation(tile: "chi_\(variant)", probability: prob,
                                    actionType: .chi,
                                    detail: L10n.text("用 \(consumed.joined(separator: "·")) 吃 \(pai)"),
-                                   chiVariant: variant)]
+                                   chiVariant: variant, consumed: consumed, meldTile: pai)]
 
         case "daiminkan", "ankan", "kakan":
             let detail = (reaction["consumed"] as? [String]).map { $0.joined(separator: "·") }
@@ -94,7 +103,8 @@ enum CloudDecisionMapper {
             default: .minkan
             }
             return [Recommendation(tile: "kan", probability: prob, actionType: .kan,
-                                   detail: detail, kanKind: kind)]
+                                   detail: detail, kanKind: kind,
+                                   consumed: consumed, meldTile: meldTile)]
 
         case "hora":
             return [Recommendation(tile: "hora", probability: prob, actionType: .hora)]
@@ -121,7 +131,7 @@ enum CloudDecisionMapper {
                                prob: Double) -> Recommendation? {
         if action.hasPrefix("dahai:") {
             let pai = String(action.dropFirst("dahai:".count))
-            guard !pai.isEmpty else { return nil }
+            guard LiqiTile.majsoul(fromMJAI: pai) != nil else { return nil }
             return Recommendation(tile: pai, probability: prob, actionType: .discard)
         }
         switch action {

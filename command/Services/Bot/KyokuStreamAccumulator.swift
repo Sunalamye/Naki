@@ -21,6 +21,8 @@ import Foundation
 /// 塑形是純函數（`static`），可直接單測而不必組出整個 controller。
 struct KyokuStreamAccumulator {
 
+    static let eventLimit = 512
+
     /// 本局視窗（原始 Naki 事件，含內部欄位；塑形延後到 `apiEvents`）
     private(set) var events: [[String: Any]] = []
 
@@ -31,14 +33,33 @@ struct KyokuStreamAccumulator {
         case "start_game":
             events = [event]
         case "start_kyoku":
-            let startGame = events.first.flatMap {
-                ($0["type"] as? String) == "start_game" ? $0 : nil
-            }
-            events = startGame.map { [$0] } ?? []
+            closeRound()
+            // 純快照即使沒有副露也缺少完整牌序。只供本機恢復，下一份完整局首再開放上傳。
+            guard event[MJAIEventKey.fromSnapshot] as? Bool != true else { return }
             events.append(event)
+        case "end_game":
+            reset()
+        case "end_kyoku", "hora", "ryukyoku":
+            closeRound()
+        case "reach_accepted":
+            guard let actor = event["actor"] as? Int,
+                  !events.contains(where: { $0["type"] as? String == "reach_accepted" && $0["actor"] as? Int == actor })
+            else { return }
+            append(event)
         default:
-            events.append(event)
+            append(event)
         }
+    }
+
+    private mutating func closeRound() {
+        events = events.first.flatMap { $0["type"] as? String == "start_game" ? [$0] : nil } ?? []
+    }
+
+    private mutating func append(_ event: [String: Any]) {
+        // 視窗再超過上限就停用本局，絕不截頭或把下一個事件接到已結束的局。
+        guard events.count < Self.eventLimit else { closeRound(); return }
+        guard hasUploadableWindow || events.first?["type"] as? String == "start_kyoku" else { return }
+        events.append(event)
     }
 
     mutating func reset() {
@@ -48,8 +69,8 @@ struct KyokuStreamAccumulator {
     /// 是否已具備最低可上傳形狀（`start_game` 開頭＋至少一個 `start_kyoku`）。
     /// 局中途才開啟 App（沒收到 start_game）時寧可不打 API，也不上傳殘缺流。
     var hasUploadableWindow: Bool {
-        guard (events.first?["type"] as? String) == "start_game" else { return false }
-        return events.dropFirst().contains { ($0["type"] as? String) == "start_kyoku" }
+        events.count >= 2 && events[0]["type"] as? String == "start_game"
+            && events[1]["type"] as? String == "start_kyoku"
     }
 
     /// 把視窗塑形成 API 期待的事件批次。
@@ -73,8 +94,7 @@ struct KyokuStreamAccumulator {
             return ["type": "start_game", "names": names]
 
         case "start_kyoku":
-            var shaped = event
-            shaped.removeValue(forKey: MJAIEventKey.oplistSequence)
+            var shaped = event.filter { !$0.key.hasPrefix("__naki") }
             if is3P {
                 if var scores = shaped["scores"] as? [Int] {
                     while scores.count < 4 { scores.append(0) }
@@ -102,9 +122,7 @@ struct KyokuStreamAccumulator {
             return shaped
 
         default:
-            var shaped = event
-            shaped.removeValue(forKey: MJAIEventKey.oplistSequence)
-            return shaped
+            return event.filter { !$0.key.hasPrefix("__naki") }
         }
     }
 }

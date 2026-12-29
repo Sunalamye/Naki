@@ -194,8 +194,19 @@ nonisolated struct LiqiOperationSnapshot: Equatable {
     /// 「過」走哪個通道：回應他家打牌走 `inputChiPengGang`，自家回合走 `inputOperation`。
     ///
     /// ⚠️ 與 `LiqiOperationType.channel` 對榮和的分類不同（ron-only 這裡是 `.chiPengGang`）；
-    /// `AutoPlayEngine.sendPass` 用後者。兩者並存是既有行為，未 live 驗證哪個對。
+    /// 有和牌時由和牌決策先處理，不會進入取消分支。
     var passChannel: LiqiActionChannel { isCallOpportunity ? .chiPengGang : .selfOperation }
+
+    // 立直後的摸牌可能只能選暗槓或拔北。要繼續摸切，先取消這個選項，不能直接送捨牌。
+    var isOptionalSelfPrompt: Bool {
+        source == "ActionDealTile" && !operations.isEmpty
+            && operations.allSatisfy { $0.type == .ankan || $0.type == .babei }
+    }
+
+    var canDecline: Bool {
+        isOptionalSelfPrompt || (isCallOpportunity && horaOperation == nil
+            && operations.allSatisfy { $0.type?.isCallOpportunity == true })
+    }
 
     /// 依 Mortal 的吃法變體挑出雀魂 `combination` 的索引。
     ///
@@ -205,15 +216,150 @@ nonisolated struct LiqiOperationSnapshot: Equatable {
     /// - `chi_high`(2)：被吃的牌最大 → 手上兩張都比它小（例：吃 3m，consumed = 1m,2m）
     ///
     /// ⚠️ **未驗證**：Mortal 變體命名與此對應關係為推導，未以真實對局比對。
-    /// 找不到對應組合時回 nil，呼叫端可自行退回保守索引。
     func chiCombinationIndex(variant: Int) -> Int? {
-        guard let chi = operation(of: .chi), !chi.combination.isEmpty else { return nil }
+        resolveMeld(type: .chi, consumed: nil, tile: nil, variant: variant, allowFallback: false)?.index
+    }
 
-        for (index, combo) in chi.combination.enumerated() {
-            let consumed = combo.split(separator: "|").map(String.init)
-            if LiqiTile.chiVariant(called: contextTile, consumed: consumed) == variant { return index }
+    struct MeldChoice {
+        let type: LiqiOperationType
+        let index: Int
+        let tiles: [String]
+        var fallback = false
+    }
+
+    /// 送出與畫面使用同一個結果。精確資訊對不上時不猜，等價的重複組合取第一筆。
+    func meldChoice(for row: Recommendation) -> MeldChoice? {
+        let type: LiqiOperationType
+        switch row.actionType {
+        case .chi: type = .chi
+        case .pon: type = .pon
+        case .kan:
+            let kinds = [LiqiOperationType.ankan, .kakan, .minkan].filter(contains)
+            if let kind = row.kanKind, kinds.contains(kind) {
+                type = kind
+            } else {
+                guard row.kanKind == nil, kinds.count == 1, let first = kinds.first else { return nil }
+                type = first
+            }
+        default: return nil
         }
-        return nil
+        guard let selected = resolveMeld(type: type, consumed: row.consumed, tile: row.meldTile,
+                                         variant: row.chiVariant, allowFallback: true) else { return nil }
+        // 高亮只標手中實際要用的牌。加槓的 consumed 是先前已碰出的三張。
+        let inHand: [String]
+        switch type {
+        case .kakan:
+            inHand = row.meldTile.map { [$0] } ?? (selected.tiles.count == 1 ? selected.tiles : [])
+        case .minkan, .ankan, .pon:
+            inHand = row.consumed ?? selected.tiles
+        default:
+            inHand = selected.tiles
+        }
+        return MeldChoice(type: type, index: selected.index, tiles: inHand, fallback: selected.fallback)
+    }
+
+    /// 手動指定的索引只驗該筆。允許使用者明確選過榮和，自動過牌仍走 canDecline。
+    @MainActor
+    func permitsManualAction(_ spec: LiqiRequestSpec) -> Bool {
+        guard let input = spec.gameInput else { return false }
+        if input.cancel {
+            guard input.type == 0, spec.method == passChannel.method else { return false }
+            return isOptionalSelfPrompt || (isCallOpportunity && operations.allSatisfy { $0.type?.isCallOpportunity == true })
+        }
+        guard let type = LiqiOperationType(rawValue: input.type), type != .none,
+              spec.method == type.channel.method, contains(type) else { return false }
+        switch type {
+        case .chi, .pon, .minkan, .ankan, .kakan:
+            let tile = input.tile.flatMap(LiqiTile.mjai(fromMajsoul:))
+            guard input.tile == nil || tile != nil else { return false }
+            return resolveMeld(type: type, consumed: nil, tile: tile, variant: nil,
+                               allowFallback: false, requestedIndex: Int(input.index)) != nil
+        default:
+            return true
+        }
+    }
+
+    private func resolveMeld(type: LiqiOperationType, consumed: [String]?, tile: String?,
+                             variant: Int?, allowFallback: Bool, requestedIndex: Int? = nil) -> MeldChoice? {
+        guard let op = operation(of: type), operations.filter({ $0.type == type }).count == 1 else { return nil }
+        if let consumed {
+            let count = type == .ankan ? 4 : (type == .chi || type == .pon ? 2 : 3)
+            guard consumed.count == count, consumed.allSatisfy({ LiqiTile.majsoul(fromMJAI: $0) != nil }) else { return nil }
+        }
+        if let tile, LiqiTile.majsoul(fromMJAI: tile) == nil { return nil }
+        let called = contextTile.flatMap(LiqiTile.mjai(fromMajsoul:))
+        if type.isCallOpportunity, let tile, let called, tile != called { return nil }
+        let target = tile ?? (type.isCallOpportunity ? called : nil)
+        if type != .chi, let consumed, !Self.sameKind(consumed + [target].compactMap({ $0 })) { return nil }
+        if op.combination.isEmpty {
+            if let requestedIndex, requestedIndex != 0 { return nil }
+            // 沒有選項時碰／槓只有一種操作。吃一定需要手牌組合。
+            return type == .chi ? nil : MeldChoice(type: type, index: 0, tiles: [])
+        }
+        if requestedIndex == nil, type != .chi, consumed == nil, tile == nil {
+            // 只有粗類別時，即使其中一筆格式損壞，也不能因此選到另一筆。
+            let distinct = Set(op.combination.map { $0.split(separator: "|", omittingEmptySubsequences: false).sorted() })
+            guard distinct.count == 1 else { return nil }
+        }
+        var selected: MeldChoice?
+        for (index, raw) in op.combination.enumerated() {
+            if let requestedIndex, index != requestedIndex { continue }
+            let parts = raw.split(separator: "|", omittingEmptySubsequences: false)
+            let tiles = parts.compactMap { LiqiTile.mjai(fromMajsoul: String($0)) }
+            guard tiles.count == parts.count, !tiles.isEmpty else { continue }
+            var fallback = false
+            switch type {
+            case .chi:
+                guard tiles.count == 2,
+                      let position = Self.chiPosition(called: called ?? tile, tiles: tiles) else { continue }
+                if let variant, position != variant { continue }
+                if let consumed {
+                    guard consumed.sorted() == tiles.sorted() else { continue }
+                } else if variant == nil, requestedIndex == nil {
+                    guard allowFallback, op.combination.count == 1 else { continue }
+                    fallback = true
+                }
+            case .pon, .minkan, .ankan, .kakan:
+                guard Self.matchesSet(type: type, tiles: tiles, consumed: consumed, tile: target) else { continue }
+            default: return nil
+            }
+            if let selected {
+                guard selected.tiles.sorted() == tiles.sorted() else { return nil }
+            } else {
+                selected = MeldChoice(type: type, index: index, tiles: tiles, fallback: fallback)
+            }
+        }
+        return selected
+    }
+
+    private static func chiPosition(called: String?, tiles: [String]) -> Int? {
+        guard let called, let suit = called.dropFirst().first,
+              tiles.allSatisfy({ $0.dropFirst().first == suit }) else { return nil }
+        let numbers = ([called] + tiles).compactMap(LiqiTile.number(of:)).sorted()
+        guard numbers.count == 3, numbers[0] + 1 == numbers[1], numbers[1] + 1 == numbers[2] else { return nil }
+        return LiqiTile.chiVariant(called: called, consumed: tiles)
+    }
+
+    private static func sameKind(_ tiles: [String]) -> Bool {
+        Set(tiles.map { $0.hasSuffix("r") ? String($0.dropLast()) : $0 }).count == 1
+    }
+
+    private static func matchesSet(type: LiqiOperationType, tiles: [String], consumed: [String]?, tile: String?) -> Bool {
+        // 同色同數判定槓種，完整牌組則連赤五一起比。加槓的 consumed 是原來的碰，pai 才是新增的牌。
+        let all = tiles + (consumed ?? []) + (tile.map { [$0] } ?? [])
+        guard sameKind(all) else { return false }
+        switch (type, tiles.count) {
+        case (.pon, 2), (.minkan, 3), (.ankan, 4), (.kakan, 3):
+            return consumed == nil || consumed?.sorted() == tiles.sorted()
+        case (.kakan, 1):
+            return tile == nil || tiles[0] == tile
+        case (.ankan, 1):
+            return true
+        case (.kakan, 4), (.minkan, 4):
+            if let consumed, let tile { return (consumed + [tile]).sorted() == tiles.sorted() }
+            return tile.map(tiles.contains) ?? true
+        default: return false
+        }
     }
 
     /// 給 MCP 工具輸出用的字典（取代已死的 `DesktopMgr.Inst.oplist` 探測）
@@ -269,6 +415,33 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
     private var snapshot: LiqiOperationSnapshot?
     private var handledSequence: UInt64 = 0
 
+    /// 手動工具、自動出牌與自動過共用。擬人等待期間不占用，真正發送時才互斥。
+    struct Attempt: Equatable {
+        fileprivate let sequence: UInt64
+        private let id = UUID()
+    }
+    private var sending: Attempt?
+
+    func beginAttempt(_ sequence: UInt64) -> Attempt? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard sending == nil, snapshot?.sequence == sequence, sequence > handledSequence else { return nil }
+        let attempt = Attempt(sequence: sequence)
+        sending = attempt
+        return attempt
+    }
+
+    /// 拒絕或無回覆只解除占用。晚到的成功也不能消耗下一批或中止它的等待。
+    @discardableResult
+    func finishAttempt(_ attempt: Attempt, accepted: Bool) -> Bool {
+        lock.lock()
+        defer { unlockAfterUpdate() }
+        guard sending == attempt else { return false }
+        sending = nil
+        if accepted { handledSequence = attempt.sequence }
+        return true
+    }
+
     init() {}
 
     /// 最近一次快照（不論是否已處理）
@@ -286,6 +459,39 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
         return snapshot
     }
 
+    // 等待中的計時器跟著操作批次失效。只登記 sleep，絕不取消傳送或已在等回覆的工作。
+    private var delays: [Task<Void, Never>: UInt64] = [:]
+
+    func registerDelay(_ delay: Task<Void, Never>, for sequence: UInt64) {
+        lock.lock()
+        guard snapshot?.sequence == sequence, sequence > handledSequence else {
+            lock.unlock()
+            delay.cancel()
+            return
+        }
+        delays[delay] = sequence
+        lock.unlock()
+    }
+
+    func removeDelay(_ delay: Task<Void, Never>) {
+        lock.lock()
+        delays[delay] = nil
+        lock.unlock()
+    }
+
+    /// 只取消已過期的等待。舊批次遲到的成功回覆不能中斷新批次。
+    private func unlockAfterUpdate() {
+        if let current = sending,
+           current.sequence != snapshot?.sequence || current.sequence <= handledSequence {
+            sending = nil
+        }
+        let expired = delays.filter { $0.value != snapshot?.sequence || $0.value <= handledSequence }
+        for task in expired.keys { delays[task] = nil }
+        lock.unlock()
+        // cancel 可能同步執行 cancellation handler，不能持鎖。
+        for task in expired.keys { task.cancel() }
+    }
+
     /// 記錄一批可用操作
     @discardableResult
     func record(seat: Int,
@@ -295,7 +501,7 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
                 contextTile: String? = nil,
                 source: String = "") -> LiqiOperationSnapshot {
         lock.lock()
-        defer { lock.unlock() }
+        defer { unlockAfterUpdate() }
         sequenceCounter &+= 1
         let new = LiqiOperationSnapshot(sequence: sequenceCounter,
                                         seat: seat,
@@ -343,14 +549,14 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
     /// 標記某序號之前（含）的快照已處理
     func markHandled(_ sequence: UInt64) {
         lock.lock()
-        defer { lock.unlock() }
+        defer { unlockAfterUpdate() }
         handledSequence = max(handledSequence, sequence)
     }
 
     /// 標記目前快照已處理（沒有快照時不做事）
     func markCurrentHandled() {
         lock.lock()
-        defer { lock.unlock() }
+        defer { unlockAfterUpdate() }
         if let snapshot {
             handledSequence = max(handledSequence, snapshot.sequence)
         }
@@ -359,14 +565,14 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
     /// 清空（局結束 / 重置 / 收到不含操作的動作時）
     func clear() {
         lock.lock()
-        defer { lock.unlock() }
+        defer { unlockAfterUpdate() }
         snapshot = nil
     }
 
     /// 完全重置（含序號，測試用）
     func reset() {
         lock.lock()
-        defer { lock.unlock() }
+        defer { unlockAfterUpdate() }
         snapshot = nil
         sequenceCounter = 0
         handledSequence = 0
@@ -388,7 +594,7 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
     /// `handledSequence` 刻意不動——注入的快照要不要算 pending，由它自己的序號決定。
     func injectForTesting(_ snapshot: LiqiOperationSnapshot) {
         lock.lock()
-        defer { lock.unlock() }
+        defer { unlockAfterUpdate() }
         self.snapshot = snapshot
         // 注入後 record 的新快照仍必須贏過它，否則新到的 oplist 會被誤判成舊的
         sequenceCounter = max(sequenceCounter, snapshot.sequence)

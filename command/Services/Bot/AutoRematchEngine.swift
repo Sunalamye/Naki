@@ -24,7 +24,7 @@ final class AutoRematchEngine {
     nonisolated deinit {}
 
     /// 每次判斷都重取的執行環境（模式可能在等待期間被使用者改掉）
-    nonisolated struct Context {
+    nonisolated struct Context: Equatable {
         let mode: AutoPlayMode
         /// 全自動要排三麻還是四麻（使用者在切到全自動時選的；預設四麻）
         let prefersSanma: Bool
@@ -149,10 +149,7 @@ final class AutoRematchEngine {
         }
     }
 
-    /// 取消待排的續局。目前只有「模式離開全自動」會呼叫（`NakiRuntime.setAutoPlayMode`）；
-    /// 頁面重載與 App 收攤時沒有呼叫者。
-    ///
-    /// 不取消的話，使用者切回「推薦」之後 45 秒，帳號還是會被排進隊列。
+    /// 離開全自動、導覽重載或新對局到來時，停止尚未送出的續局與後續重試。
     func cancel() {
         guard task != nil else { return }
         task?.cancel()
@@ -204,6 +201,9 @@ final class AutoRematchEngine {
 
         // 段位決定能進哪些房間；取不到就讓 resolver 退回「沿用上次那個房間」
         let level = await accountLevel(sanma)
+        // 讀段位、探大廳、等伺服器時都可能換頁或切換三／四麻與房間。
+        func stillCurrent() -> Bool { !Task.isCancelled && context() == ctx }
+        guard stillCurrent() else { return .cancelled }
 
         // fail-closed：一次都沒觀察過就什麼都不送——沒有 group 可用，sid 猜不出來
         //（見 ObservedMatchSids），亂送的後果是排進錯的場次。
@@ -230,25 +230,23 @@ final class AutoRematchEngine {
 
         var lobbyReady = false
         for _ in 0..<maxProbes {
-            if Task.isCancelled { return .cancelled }
+            guard stillCurrent() else { return .cancelled }
             if await lobbyProbe() { lobbyReady = true; break }
+            guard stillCurrent() else { return .cancelled }
             try? await Task.sleep(for: probeInterval)
         }
+        guard stillCurrent() else { return .cancelled }
         guard lobbyReady else {
             return fail("大廳連線探針一直不通，放棄續局", .lobbyNotReady)
         }
 
         for attempt in 1...maxAttempts {
-            if Task.isCancelled { return .cancelled }
-            guard context().mode.autoRematch else {
-                log("[自動續局] 模式已變更，取消續局")
-                return .cancelled
-            }
-
+            guard stillCurrent() else { return .cancelled }
             if await startMatch(observed.sid, observed.clientVersionString) {
                 log("[自動續局] ✅ 已排入\(kind) match_sid=\(observed.sid)（第 \(attempt) 次嘗試）")
                 return .queued(sid: observed.sid, attempts: attempt)
             }
+            guard stillCurrent() else { return .cancelled }
             log("[自動續局] 第 \(attempt)/\(maxAttempts) 次送出未被伺服器接受")
             if attempt < maxAttempts {
                 try? await Task.sleep(for: retryInterval)

@@ -34,6 +34,42 @@ final class NakiWebCoordinatorTests: XCTestCase {
         return condition()
     }
 
+    func testNewBotAndGameStateAreConsistentBeforeConsumingOpening() async throws {
+        try coordinator.createBot(playerId: 2, is3P: true)
+        _ = try await coordinator.process(event: ["type": "start_game", "id": 2, "is3P": true, "names": ["A", "B", "C"]])
+        let hand = ["1p", "2p", "3p", "4p", "5p", "6p", "7p", "8p", "9p", "1s", "2s", "3s", "E"]
+        let unknown = Array(repeating: "?", count: 13)
+        _ = try await coordinator.process(event: [
+            "type": "start_kyoku", "kyoku": 3, "oya": 2, "bakaze": "E", "honba": 0, "kyotaku": 0,
+            "scores": [35000, 35000, 35000], "dora_marker": "9s", "tehais": [unknown, unknown, hand]
+        ])
+        XCTAssertTrue(store.isInGame)
+        XCTAssertEqual(store.autoPlaySeat, 2)
+        let offer = LiqiOperationStore().record(seat: 1, operations: [.init(type: .tsumo)],
+                                                contextTile: "7p", source: "ActionDealTile")
+        func decision() -> AutoPlayDecision {
+            AutoPlayDecisionResolver.resolve(snapshot: offer, recommendations: [], mode: .auto,
+                                             seat: store.autoPlaySeat, isSanma: store.gameState.is3P)
+        }
+        coordinator.deleteBot()
+        XCTAssertFalse(store.isInGame)
+        try coordinator.createBot(playerId: 1, is3P: false)
+        defer { coordinator.deleteBot() }
+        XCTAssertEqual(store.botStatus.playerId, 1)
+        XCTAssertFalse(store.botStatus.is3P)
+        let before = decision()
+        XCTAssertEqual(before, .send(action: .hora, tile: "7p"))
+        XCTAssertEqual(store.gameState.kyoku, 0)
+        XCTAssertEqual(store.autoPlaySeat, store.botStatus.playerId)
+        XCTAssertEqual(store.gameState.is3P, store.botStatus.is3P)
+        XCTAssertFalse(store.isInGame)
+        _ = try await coordinator.process(event: ["type": "start_game", "id": 1, "names": ["A", "B", "C", "D"]])
+        XCTAssertEqual(before, decision())
+        XCTAssertEqual(store.autoPlaySeat, 1)
+        XCTAssertFalse(store.gameState.is3P)
+        XCTAssertFalse(store.isInGame)
+    }
+
     func testStatusMessageFollowsConnectionState() async {
         coordinator.websocketHandler.onWebSocketStatusChanged?(true)
         let connected = await waitUntil { self.store.statusMessage == L10n.text("已連線到雀魂伺服器") }
@@ -64,6 +100,99 @@ final class NakiWebCoordinatorTests: XCTestCase {
     }
 
     /// BR-01：排隊中重載頁面 → 待回填的 sid 作廢；之後的友人房 start_game 不得改寫段位場 sid 的人數
+    private final class Observer: BotResponseObserving {
+        var ended = 0
+        var changed = 0
+        var responded = 0
+        func botDidRespond() { responded += 1 }
+        func botDidReset() {}
+        func sessionDidChange() { changed += 1 }
+        func roundDidEnd() { ended += 1 }
+        func roundDidBegin() {}
+        func gameDidEnd() { ended += 1 }
+        nonisolated deinit {}
+    }
+
+    func testLiveUntaggedDecisionStillFeedsTheHandButCannotBePublished() async throws {
+        let gated = GatedBot(outcome: .success(BotReaction(
+            action: ["type": "dahai", "actor": 0, "pai": "1p"],
+            recommendations: [.init(tile: "1p", probability: 1, actionType: .discard)], source: "local")))
+        coordinator.bot.injectBotForTesting(gated)
+        let pending = Task { try await self.coordinator.process(event: ["type": "tsumo", "actor": 0, "pai": "1p"]) }
+        let entered = await waitUntil { gated.isWaiting }
+        guard entered else { pending.cancel(); gated.open(); return XCTFail("推論沒有開始") }
+        gated.open()
+        let response = try await pending.value
+        XCTAssertNil(response)
+        XCTAssertEqual(store.tsumoTile, "1p")
+        XCTAssertTrue(coordinator.bot.lastRecommendations.isEmpty)
+        XCTAssertTrue(store.recommendations.isEmpty)
+        XCTAssertNil(store.recommendationsOplistSequence)
+    }
+
+    func testNavigationDropsInFlightInferenceWithoutRepublishingOrClearingNewError() async throws {
+        let observer = Observer()
+        coordinator.observer = observer
+        let gated = GatedBot(outcome: .success(BotReaction(action: nil, recommendations: [
+            .init(tile: "5p", probability: 1, actionType: .discard)
+        ], source: "local")))
+        coordinator.bot.injectBotForTesting(gated)
+        let pending = Task { try await self.coordinator.process(event: ["type": "tsumo", "actor": 0, "pai": "1p"]) }
+        let entered = await waitUntil { gated.isWaiting }
+        guard entered else { pending.cancel(); gated.open(); return XCTFail("推論沒有開始") }
+        coordinator.webNavigationDidStart()
+        store.botFailure = "new-page"
+        gated.open()
+        let response = try await pending.value
+        XCTAssertNil(response)
+        XCTAssertEqual(store.botFailure, "new-page")
+        XCTAssertTrue(store.recommendations.isEmpty)
+        XCTAssertEqual(observer.responded, 0)
+        XCTAssertEqual(observer.changed, 1)
+    }
+
+    func testBadResyncSeatReturnsErrorWithoutReplacingLiveBot() throws {
+        let generation = coordinator.bot.generation
+        for (id, sanma) in [(Int.min, false), (256, true), (3, true), (4, false)] {
+            XCTAssertThrowsError(try coordinator.createBot(playerId: id, is3P: sanma))
+            XCTAssertEqual(coordinator.bot.generation, generation)
+        }
+    }
+
+    func testNavigationDiscardsQueuedAndRetainedCallbacksIncludingStatus() async {
+        let observer = Observer()
+        coordinator.observer = observer
+        let oldEvent = coordinator.websocketHandler.onMJAIEvent
+        let oldStatus = coordinator.websocketHandler.onWebSocketStatusChanged
+        oldStatus?(true)
+        oldEvent?(["type": "end_kyoku"])
+        coordinator.webNavigationDidStart()
+        oldStatus?(true)
+        oldEvent?(["type": "end_game"])
+        // 新入口的事件作為屏障，避免在消費者還沒啟動時就作斷言。
+        coordinator.websocketHandler.onMJAIEvent?(["type": "start_kyoku"])
+        let delivered = await waitUntil { self.coordinator.eventStream.eventCount > 0 }
+        XCTAssertTrue(delivered)
+        XCTAssertFalse(store.isConnected)
+        XCTAssertEqual(coordinator.eventStream.eventCount, 1)
+        XCTAssertEqual(observer.ended, 0)
+        XCTAssertEqual(observer.changed, 1)
+        XCTAssertEqual(observer.responded, 0)
+    }
+
+    func testReconnectInfersThreePlayersFromNamesWhenFlagIsOmitted() async {
+        coordinator.websocketHandler.onWebSocketStatusChanged?(true)
+        coordinator.websocketHandler.onMJAIEvent?(["type": "start_game", "names": ["A", "B", "C"], "id": 1])
+        coordinator.websocketHandler.onWebSocketStatusChanged?(false)
+        coordinator.websocketHandler.onWebSocketStatusChanged?(true)
+        let ready = await waitUntil { self.store.statusMessage == L10n.text("Bot 已重新同步 (Player \(1))") }
+        XCTAssertTrue(ready, store.statusMessage)
+        XCTAssertTrue(store.isConnected)
+        XCTAssertTrue(coordinator.bot.is3P)
+        XCTAssertEqual(coordinator.eventStream.eventCount, 1)
+        XCTAssertTrue(coordinator.eventStream.hasActiveConsumer)
+    }
+
     func testNavigationStartClearsAwaitingGameKind() {
         isolateSharedObservedMatchSids(self)
         ObservedMatchSids.shared.record(sid: "ranked", clientVersionString: "v1")

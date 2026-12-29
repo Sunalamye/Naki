@@ -102,9 +102,13 @@ nonisolated enum AutoPlayDecisionResolver {
         }
 
         // ── 其餘動作：照 AI 的第一推薦 ────────────────────────────
+        if AutoPlayGate.isStale(recommendationsOplistSequence: recommendationsOplistSequence, for: snapshot) {
+            return .none(reason: "recommendations_stale")
+        }
+
         guard let first = recommendations.first else {
             // 有副露機會但模型沒有意見 → 送「過」，否則對局會停在那裡等我們回應
-            if snapshot.isCallOpportunity {
+            if snapshot.canDecline {
                 return effectiveMode.sendsActions
                     ? .send(action: .none, tile: "")
                     : .none(reason: "no_recommendation_mode_\(mode.rawValue)\(isSanma ? "_sanma" : "")")
@@ -117,15 +121,22 @@ nonisolated enum AutoPlayDecisionResolver {
         let fallbacks = recommendationsOplistSequence == snapshot.sequence
             ? recommendations.dropFirst().filter { $0.actionType == .discard || $0.actionType == .none }
             : []
-        guard let top = ([first] + fallbacks).first(where: { isSupported($0, by: snapshot) }) else {
+        // 立直後只有可略過的自家提示時，摸切代表略過。首選與同批次選共用這個轉換。
+        let selfPrompt = snapshot.isOptionalSelfPrompt
+        guard let top = ([first] + fallbacks).first(where: {
+            (selfPrompt && $0.actionType == .discard) || isSupported($0, by: snapshot)
+        }) else {
             return .none(reason: "action_\(first.actionType.rawValue)_not_in_oplist\(snapshot.rawTypes)")
         }
 
+        let decline = selfPrompt && top.actionType == .discard
+        let action: Recommendation.ActionType = decline ? .none : top.actionType
+        let tile = decline ? "" : top.displayTile
         switch effectiveMode {
         case .auto, .fullAuto:
-            return .send(action: top.actionType, tile: top.displayTile)
+            return .send(action: action, tile: tile)
         case .recommend:
-            return .surfaceOnly(action: top.actionType, tile: top.displayTile)
+            return .surfaceOnly(action: action, tile: tile)
         case .off:
             return .none(reason: "mode_off")
         }
@@ -139,13 +150,8 @@ nonisolated enum AutoPlayDecisionResolver {
             return snapshot.contains(.discard)
         case .riichi:
             return snapshot.contains(.riichi)
-        case .chi:
-            return snapshot.contains(.chi)
-        case .pon:
-            return snapshot.contains(.pon)
-        case .kan:
-            // 帶槓種的推薦只認該 type；沒帶（本地 Mortal）任一槓都算
-            return recommendation.kanKind.map(snapshot.contains) ?? (snapshot.kanOperation != nil)
+        case .chi, .pon, .kan:
+            return snapshot.meldChoice(for: recommendation) != nil
         case .hora:
             return snapshot.horaOperation != nil
         case .kita:
@@ -157,8 +163,8 @@ nonisolated enum AutoPlayDecisionResolver {
             // （index 44），雲端與三麻引擎也會產出；這裡只認 oplist 是否真的有 kyushu。
             return snapshot.contains(.kyushu)
         case .none:
-            // 「過」永遠可以送（前提是這批確實是副露機會）
-            return snapshot.isCallOpportunity
+            // 只取消副露機會或可略過的自摸暗槓／拔北，不能取消必須打牌的回合。
+            return snapshot.canDecline
         case .unknown:
             return false
         }

@@ -194,3 +194,25 @@ final class DefaultNakiMCPContext: NakiMCPContext {
         dependencies.setAntiIdle(enabled: enabled, intervalSeconds: intervalSeconds)
     }
 }
+
+extension NakiMCPContext {
+    /// 只供會消耗操作表的手動動作使用。大廳、局間確認和投票不得占用牌局操作。
+    func sendGameAction(_ spec: LiqiRequestSpec, for snapshot: LiqiOperationSnapshot?,
+                        awaitResponseMs: Int) async -> LiqiToolSendOutcome {
+        guard supportsAutoPlay else { return .unavailable(LiqiToolResult.legacySendDisabled) }
+        guard !Task.isCancelled else { return .unavailable("cancelled") }
+        guard let snapshot else { return .unavailable("no_oplist") }
+        let store = LiqiOperationStore.shared
+        guard let attempt = store.beginAttempt(snapshot.sequence) else {
+            return .unavailable("operation_busy_or_superseded")
+        }
+        guard snapshot.permitsManualAction(spec) else {
+            store.finishAttempt(attempt, accepted: false)
+            return .unavailable("operation_not_offered")
+        }
+        let outcome = await sendLiqi(spec, awaitResponseMs: awaitResponseMs)
+        let accepted = outcome.sent?.success == true && outcome.response.map(LiqiToolResult.serverAccepted) == true
+        store.finishAttempt(attempt, accepted: accepted)
+        return outcome
+    }
+}

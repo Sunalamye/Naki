@@ -103,7 +103,7 @@ final class ServicesIRCTests: XCTestCase {
     // MARK: - 共用 context
 
     private func makeContext(snapshot: [String: Any]? = nil,
-                             forceReconnect: ForceReconnectAction = .unavailable) -> DefaultNakiMCPContext {
+                             forceReconnect: ForceReconnectAction = .init()) -> DefaultNakiMCPContext {
         let store = GameStore()
         let send: SendActionAction = .unavailable("test_not_wired")
         return DefaultNakiMCPContext(dependencies: NakiMCPDependencies(

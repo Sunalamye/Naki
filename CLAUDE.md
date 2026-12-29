@@ -52,7 +52,7 @@ curl -X POST http://127.0.0.1:8765/js \
 | 設定介面 | macOS 是 `Settings` scene 的獨立設定視窗（主視窗工具列的齒輪 `SettingsLink`），四個分頁：一般／連線／AI／開發者；iOS 是單頁捲動的四段，「開發者」預設折疊。分頁歸屬只在 `AdvancedSettingsSheet` 的 `SettingsTab`／`page(_:)` 定義；`/debug/ui` 的 `showAdvancedSettings` 在 macOS 回報設定視窗實際可見，`/screenshot?window=settings` 截設定視窗（背景透明、深色模式文字為白色，檢視時疊深色底） |
 | MCP 協定 | 雙版本並存：帶 `_meta.io.modelcontextprotocol/protocolVersion` 走 2026-07-28（stateless、`server/discover`、`resultType`），`initialize` handshake 服務 2025-03-26～2025-11-25 |
 
-Xcode dependency requirement 是 MortalSwift `[0.6.0,0.7.0)`（`upToNextMinorVersion`、`minimumVersion = 0.6.0`，`project.pbxproj` 的 `XCRemoteSwiftPackageReference "MortalSwift"` 段），不是 exact——**0.5.0 會編不過**，因為 `NativeBotController` 呼叫的 `bot.inferCurrentState()` 是 0.5.1 才有的 API。範圍下界只是保護，真正決定 revision 的是 `Package.resolved`（`Naki.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`）：它已從 `.gitignore` 移出並提交，clean clone 會拿到同一個 `da7238c`。**改 requirement 或跑 `-resolvePackageDependencies` 之後，要把重寫的 `Package.resolved` 一起 commit**，否則 lockfile 又會跟 requirement 漂開。
+Xcode dependency requirement 是 MortalSwift `[0.6.0,0.7.0)`（`upToNextMinorVersion`、`minimumVersion = 0.6.0`，`project.pbxproj` 的 `XCRemoteSwiftPackageReference "MortalSwift"` 段）。三麻使用 `AkagiSanma`，四麻由 `YonmaInference` 使用同版公開的局面、編碼器與解碼器。範圍下界只是保護，真正決定 revision 的是 `Package.resolved`（`Naki.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`）：它已從 `.gitignore` 移出並提交，clean clone 會拿到同一個 `da7238c`。**改 requirement 或跑 `-resolvePackageDependencies` 之後，要把重寫的 `Package.resolved` 一起 commit**，否則 lockfile 又會跟 requirement 漂開。
 
 ## Build／test
 
@@ -159,6 +159,7 @@ OptionalOperationList
   accountId，token 不留在 `MajsoulBridge.lastParsed`。
 - **對局錄影的 `start_game` 用佔位名**（BR-09）：`GameRecorder` 把 `names` 換成雲端上傳同一套
   （`KyokuStreamAccumulator.apiEvent`，`Player0`…），錄影不留他人暱稱；座位與三麻旗標照舊。
+  錄影只保留重建局面所需的快照資料，移除即時操作序號與同場重連旗標。還原時會撤回未結束的一局，包含跨本場、跨局的情形。`syncGame` 和 `enterGame` 明示成功終局時只發一次 `end_game`。
 
 ## 平台差距
 
@@ -168,7 +169,9 @@ OptionalOperationList
 
 「過」的送出（`AutoPlayEngine.sendPass`）：每輪上限 `Timing.passAttempts`（5 次，間隔 `passRetry` 0.5 秒）。斷線時本輪只送 1 次即停（`AutoPassDispatcher` 遇 `isOffline` 跳出），交由 `deferRetry(offline: true)` 跨輪退避並立即報停滯（BT-02）。成功判準與其他動作相同：改走 `AutoPlayActionExecutor.sendAndVerify`，同 msgId RESPONSE 到達且無 error 才算成功（等 `actionAwaitResponseMs` 800ms，「過」不等回音）；伺服器拒絕或等不到 RESPONSE 都不消化 oplist，交給上述 bounded retry 與跨輪退避（BT-06）。
 
-確認（`confirmPending`）期間 tick 不跑 `runCycle`：進入 `confirmPending` 超過 `Timing.confirmAckWatchdog`（6 秒，伺服器受理不重置起點）仍等不到 `ActionNewRound` 時，報停滯 `confirmStalled`，側欄 `DecisionAlerts` 的停滯列會顯示；只在會送出的模式報（`mode.sendsActions`），推薦模式不報（BT-07）。
+待確認期間不跑一般出牌。只在允許自動送出的模式計時，停用保留額度，重複局末與舊回覆都不能重置預算。`ConfirmPhase` 在初送後至多再派 3 批，整批只遇到離線時保留額度。受理不重設停滯時鐘，預設 6 秒可報 `confirmStalled`。新局即使無法建模也須依事件順序撤銷前局確認。
+
+手動 MCP 操作、自動出牌和過共用 `LiqiOperationStore.beginAttempt` 與 `finishAttempt`。回覆需符合當次等待者及方法。自動出牌的回音還要核對動作、座位與已知牌張，歷史重播不能滿足這項檢查。
 
 以上三條只有單測（`AutoPassDispatcherTests`、`AutoPlayEngineTests`、`AutoConfirmEngineTests`），**未 live 驗證**。
 
@@ -199,7 +202,7 @@ resolver 純邏輯會讓 server tsumo／ron 凌駕 AI；下面兩個 integration
 - 目前解到 0.6.0／`da7238c`（`Package.resolved`）；bundled Core ML 仍是固定 Mortal v4 四麻模型。
 - 四麻 Mortal（MortalSwift da7238c）的 action index 44 是 ryukyoku（九種九牌）：`MortalActionMapper` 已映射成 `.ryukyoku`，`AutoPlayActionExecutor` 送 `kyushu`（`ReqSelfOperation type=10`）。有單測（`RyukyokuActionIndexTests`），**送出未 live 驗證**（BT-03）。
 - 0.5.2 移除了 `PlayerState` 的 `isAllLast`／`isWRiichi`／`kansOnBoard`／`dorasOwned`／`dorasSeen`／`atIppatsu`，Naki 全都沒用到。
-- 0.5.3：`handleReach` 在自家宣言後打開 `canDiscard`，`BundledCoreMLBot` 因此在 `react` 回 `reach` 時餵合成 `reach` 再 `inferCurrentState()`，推薦列的打牌項是立直後的第二次推論（失敗退回立直前的打牌項）。
+- `BundledCoreMLBot` 的立直試算只取暫時宣言狀態的觀測，推論前即還原。活局只接受外部事件。自家大明槓等補摸再決策，多組暗槓或加槓用第二層選牌 mask。
 - observation `1012 × 34`，action mask 46。
 - libriichi parity 是兩套固定 fixtures 的逐格測試；Debug／Release 各 47 tests 通過，不是全狀態證明。
 - 0.5.x 沒換 model blobs；沒有千局級 strength benchmark。不得稱「最新最強模型」。
@@ -227,7 +230,7 @@ resolver 純邏輯會讓 server tsumo／ron 凌駕 AI；下面兩個 integration
 - **插件**：插件 script 只注入 main frame（`WebSession.setPluginInjection`）；內建 WS 攔截仍是 `forMainFrameOnly: false`（`WebSocketInterceptor.createUserScript`）。匯入的 `id`／`entry` 限 `[A-Za-z0-9._-]`（`PluginRegistry.isSafeName`／`isSafeEntry`），不合即 `manifestInvalid`。「檢查更新」先預覽再確認，確認前不落地（`PluginImportSource.fetchUpdate` 只取回、不安裝）。
 - **Debug server**（`DebugServer.swift`）：Origin 與 Host 由 `NakiMCPRequestGuard` 單一入口檢查，非 loopback 回 403（沒有 Host header 放行）；chunked 或「無 Content-Length 卻帶 body」回 411（無 body 的 POST 照常）；每連線 30 秒內必須收齊 request。`execute_js` 有 `timeout`（預設 30、上限 60，`ExecuteJSTool`），逾時後頁面端 Promise 仍可能在跑。`/js` 回傳非 JSON 型別（Date 等）經 `JSONSanitizer` 轉字串，不再崩潰。403／411 已有單測在 loopback 高位 port 起真 server 驗過（`DebugServerFramingTests`）；逾時與 live server 仍未測。Origin 的 port 判斷已在 `NakiMCPRequestGuard`／`NakiMCPOriginPolicy` 就緒（帶 Origin 且 port 不等於實際綁定 port 時拒絕）；`DebugServer.handleRequest` 已傳 `boundPort: actualPort`（SV-05，WP-F2 合併時接線）：帶 Origin 且 port 不符回 403，live 驗證見 `.swfd/logs/wp-f2-takeover/live-origin-9999.txt`（Origin `http://localhost:9999` 回 403）。8765 被占用而改綁 8766 的路徑沒有 live 驗證。
 - **負分**：`LiqiWire.decodeSignedVarint` 讓 int32 欄位（scores）能解負數；`decodeVarint` 維持非負契約。
-- **分數／場風解析失敗**（例如超出 Int32、`chang`／`ju` 型別錯）：`MajsoulBridge.roundBlocked` 讓**本局**不餵 bot，但 `end_kyoku` 與 oplist 照常處理，所以伺服器授權的和牌仍會送（`MajsoulBridge` 內 `roundBlocked` 只丟 start_kyoku 之後的牌局事件，oplist 在此之前已由 `recordOperationSnapshot` 登記）。
+- **分數／場風解析失敗**（例如超出 Int32、`chang`／`ju` 型別錯）：`MajsoulBridge.roundBlocked` 讓**本局**不餵 bot，保留 `end_kyoku` 供局間確認。封鎖期間只允許已綁定的自家座位收到的明確和牌授權，其餘操作不進待處理表。
 
 ## WebGL 高亮
 
@@ -235,7 +238,9 @@ resolver 純邏輯會讓 server tsumo／ron 凌駕 AI；下面兩個 integration
 
 live tinted counter 證明 hook 有執行，不證明每次染對。已知限制：同名牌全染、只攔特定 WebGL2 draw、popup 是 frequency heuristic、沒有 screenshot regression。
 
-MCP 已沒有手動高亮工具（6 個 `highlight_*` 失敗樁於 2026-08-02 移除，呼叫回 `Unknown tool`）。App 內建的自動染色與隱藏名稱開關已於 `c0b7564` 移除、交給插件：Swift 端不再自己呼叫 `__nakiHighlight.set()`，`WebSession.syncHighlight` 只維護唯讀推薦通道 `__nakiRecommendations`，高亮類插件讀它、自己決定要不要染色。`__nakiHighlight`／`setNameMask` 等底層 API 仍保留給插件。
+MCP 已沒有手動高亮工具（6 個 `highlight_*` 失敗樁於 2026-08-02 移除，呼叫回 `Unknown tool`）。App 內建的自動染色與隱藏名稱開關已於 `c0b7564` 移除、交給插件：Swift 端不再自己呼叫 `__nakiHighlight.set()`，`WebSession.syncHighlight` 發布 `__nakiRecommendations` 後讀回當次插件交給渲染器的目標。`highlightedTiles` 不代表畫面驗證已通過。`__nakiHighlight`／`setNameMask` 等底層 API 仍保留給插件。
+
+一般插件可熱重載。宣告 `sendGuard` 的插件只在載入頁面時啟用或更新，設定變更也等下次載入。停用立即執行，已觸發的守衛保留到重載。
 
 ## 假功能不得留在 UI／文件
 

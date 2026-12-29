@@ -156,7 +156,7 @@ struct BotStatus: Equatable {
     var cloudHost: String? = nil
 
     /// 雲端已設定但目前退化中（斷路器不健康/退避）——決策在 rollback 本地
-    /// （三麻＝無推薦）。UI 依此把雲端行轉成紅色警示。
+    /// （三麻由 Akagi 接手，本機引擎不可用時才會無推薦）。UI 依此把雲端行轉成紅色警示。
     var cloudDegraded: Bool = false
 
     /// 雲端啟用期間連續以非雲端來源結束的決策數；0＝雲端正常服務
@@ -253,15 +253,16 @@ struct Recommendation: Identifiable, Equatable {
     /// 動作類型
     let actionType: ActionType
     /// 顯示用補充（例：吃列的實際牌組「用 4m·5m 吃 3m」）。
-    /// 只有資訊源頭真的知道牌組時才有值（雲端 reaction 帶 consumed；
-    /// 本地 mask 只有粗變體 ⇒ nil）。純顯示，executor 不讀它。
+    /// 有精確牌組才顯示。送出與高亮讀取下方的結構化牌組。
     let detail: String?
-    /// 槓的種類（暗槓／加槓／大明槓）。只有來源分得出種類時才有值（雲端、三麻）；
-    /// 本地 Mortal 只給 `kan` ⇒ nil，executor 退回 oplist 的第一個可用槓。
+    /// 槓的種類（暗槓／加槓／大明槓）。
     let kanKind: LiqiOperationType?
     /// 吃的變體：0＝被吃的牌最小、1＝中間、2＝最大（Mortal 的 chi_low／mid／high）。
     /// 非吃的動作為 nil；`label` 的 `chi_N` 只剩顯示用，executor 與高亮都讀這個欄位。
     let chiVariant: Int?
+    /// MJAI 原始副露資訊，保留赤五與同一張牌的數量。不能從顯示文字反推。
+    let consumed: [String]?
+    let meldTile: String?
 
     /// 動作類型
     enum ActionType: String, CaseIterable {
@@ -299,18 +300,6 @@ struct Recommendation: Identifiable, Equatable {
 
         var displayNameKey: LocalizedStringKey { LocalizedStringKey(displayName) }
 
-        /// 這個動作在遊戲畫面上會不會標到某一張牌。
-        ///
-        /// 和了／過／拔北／九種九牌沒有對應的手牌可標。
-        /// `GameStore.highlightedTile` 必須用同一個判斷，否則會宣稱畫面上有一個
-        /// 其實不存在的標記（那個欄位的 doc 正是在防這件事）。
-        var marksTileOnBoard: Bool {
-            switch self {
-            case .discard, .riichi, .chi, .pon, .kan: return true
-            case .hora, .kita, .ryukyoku, .none, .unknown: return false
-            }
-        }
-
         var color: Color {
             switch self {
             case .discard: return .blue
@@ -337,6 +326,8 @@ struct Recommendation: Identifiable, Equatable {
         self.actionType = .discard
         self.detail = detail
         self.kanKind = nil
+        self.consumed = nil
+        self.meldTile = nil
         self.chiVariant = nil
     }
 
@@ -349,12 +340,15 @@ struct Recommendation: Identifiable, Equatable {
         self.actionType = actionType
         self.detail = detail
         self.kanKind = nil
+        self.consumed = nil
+        self.meldTile = nil
         self.chiVariant = Self.parsedChiVariant(label: self.label, actionType: actionType)
     }
 
     /// 從 MJAI 字串初始化（保持兼容性）
     init(tile tileString: String, probability: Double, actionType: ActionType,
-         detail: String? = nil, kanKind: LiqiOperationType? = nil, chiVariant: Int? = nil) {
+         detail: String? = nil, kanKind: LiqiOperationType? = nil, chiVariant: Int? = nil,
+         consumed: [String]? = nil, meldTile: String? = nil) {
         if actionType == .discard, let t = Tile(mjaiString: tileString) {
             self.tile = t
         } else {
@@ -365,6 +359,8 @@ struct Recommendation: Identifiable, Equatable {
         self.actionType = actionType
         self.detail = detail
         self.kanKind = kanKind
+        self.consumed = consumed
+        self.meldTile = meldTile
         self.chiVariant = chiVariant ?? Self.parsedChiVariant(label: tileString, actionType: actionType)
     }
 
@@ -385,6 +381,8 @@ struct Recommendation: Identifiable, Equatable {
         self.actionType = type
         self.detail = dict["detail"] as? String
         self.kanKind = nil
+        self.consumed = nil
+        self.meldTile = nil
         self.chiVariant = Self.parsedChiVariant(label: tileStr, actionType: type)
     }
 

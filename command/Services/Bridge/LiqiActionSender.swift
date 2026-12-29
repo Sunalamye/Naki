@@ -49,9 +49,12 @@ struct LiqiSendResult {
     let byteCount: Int
     let success: Bool
     let detail: String?
+    var socketId: Int? = nil
 
-    /// 頁面上沒有開著的雀魂 WebSocket（被擠下線、斷線）：重送不會有結果
-    var isOffline: Bool { detail == "no_open_majsoul_connection" }
+    /// 即使大廳在線，對局操作也需要可用的對局連線。兩種錯誤都發生在送出之前。
+    var isOffline: Bool {
+        detail == "no_open_majsoul_connection" || detail == "no_game_gateway_connection"
+    }
 
     var logLine: String {
         let state = success ? "✅" : "❌"
@@ -87,7 +90,10 @@ final class LiqiActionSender {
     /// 不在 deinit 裡 invalidate：計時器 closure 以 weak self 捕獲，self 消失後會自行 invalidate。
     private var antiIdleTimer: Timer?
 
-    init(sendHandler: SendHandler? = nil) {
+    private let responses: LiqiResponseStore
+
+    init(responses: LiqiResponseStore = .shared, sendHandler: SendHandler? = nil) {
+        self.responses = responses
         self.sendHandler = sendHandler
     }
 
@@ -99,14 +105,20 @@ final class LiqiActionSender {
     /// 送出一筆請求：組 envelope → base64 → JS `sendRaw`
     @discardableResult
     func send(_ spec: LiqiRequestSpec) async -> LiqiSendResult {
-        let (msgId, bytes) = LiqiEncoder.encodeRequest(method: spec.method, fields: spec.fields)
+        await send(spec, waiter: nil)
+    }
+
+    private func send(_ spec: LiqiRequestSpec, waiter: LiqiResponseStore.Waiter?) async -> LiqiSendResult {
+        let msgId = responses.allocator.next()
+        responses.beginSend(msgId, waiter: waiter)
+        let bytes = spec.encoded(msgId: msgId)
         let base64 = LiqiEncoder.base64String(bytes)
 
         guard let sendHandler else {
             let result = LiqiSendResult(method: spec.method, msgId: msgId,
                                         byteCount: bytes.count, success: false,
                                         detail: "no_send_handler")
-            LiqiMsgIdAllocator.shared.revoke(msgId)
+            responses.allocator.revoke(msgId)
             lastResult = result
             logHandler?("[Liqi] \(result.logLine)")
             return result
@@ -117,9 +129,9 @@ final class LiqiActionSender {
         let raw = await sendHandler(base64)
         let result = LiqiSendResult(method: spec.method, msgId: msgId,
                                     byteCount: bytes.count, success: raw.success,
-                                    detail: raw.detail)
-        if raw.success, let socketId = raw.socketId { LiqiMsgIdAllocator.shared.bind(msgId, socketId: socketId) }
-        if !raw.success && Self.failedBeforeSending(raw.detail) { LiqiMsgIdAllocator.shared.revoke(msgId) }
+                                    detail: raw.detail, socketId: raw.socketId)
+        if raw.success, let socketId = raw.socketId { responses.allocator.bind(msgId, socketId: socketId) }
+        if !raw.success && Self.failedBeforeSending(raw.detail) { responses.allocator.revoke(msgId) }
         lastResult = result
         logHandler?("[Liqi] \(result.logLine)")
         return result
@@ -161,22 +173,23 @@ final class LiqiActionSender {
     /// - Parameter awaitResponseMs: 等待毫秒數；`<= 0` 表示不等（純射後不理）
     func sendAwaitingResponse(_ spec: LiqiRequestSpec,
                               awaitResponseMs: Int) async -> LiqiToolSendOutcome {
-        let result = await send(spec)
-        guard result.success, awaitResponseMs > 0 else {
-            return LiqiToolSendOutcome(sent: result)
-        }
+        guard awaitResponseMs > 0 else { return .init(sent: await send(spec)) }
+        let store = responses
+        let waiter = LiqiResponseStore.Waiter(method: spec.method)
+        let result = await send(spec, waiter: waiter)
+        defer { store.finishWait(result.msgId, waiter: waiter) }
+        guard result.success else { return .init(sent: result) }
 
-        let pollIntervalMs = 50
-        var waited = 0
-        while waited < awaitResponseMs {
-            if let record = LiqiResponseStore.shared.response(forMsgId: result.msgId) {
-                return LiqiToolSendOutcome(sent: result, response: record)
+        var remaining = awaitResponseMs
+        while true {
+            let response = store.response(for: result.msgId, waiter: waiter, socketId: result.socketId)
+            if response != nil || remaining <= 0 || Task.isCancelled {
+                return .init(sent: result, response: response)
             }
-            try? await Task.sleep(nanoseconds: UInt64(pollIntervalMs) * 1_000_000)
-            waited += pollIntervalMs
+            let step = min(remaining, 50)
+            try? await Task.sleep(nanoseconds: UInt64(step) * 1_000_000)
+            remaining -= step
         }
-        return LiqiToolSendOutcome(sent: result,
-                                   response: LiqiResponseStore.shared.response(forMsgId: result.msgId))
     }
 
     // MARK: - 保活

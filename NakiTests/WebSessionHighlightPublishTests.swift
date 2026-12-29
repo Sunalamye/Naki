@@ -1,3 +1,4 @@
+import JavaScriptCore
 import XCTest
 
 @testable import Naki
@@ -46,6 +47,39 @@ final class WebSessionHighlightPublishTests: XCTestCase {
         XCTAssertEqual(parsed.map { $0["probability"] as? Double }, [0, 0])
     }
 
+    func testPublisherReadsOnlyCurrentInstalledPluginTargets() throws {
+        let ctx = try XCTUnwrap(JSContext())
+        ctx.evaluateScript("var window = this;")
+        func published(_ body: String) throws -> [String] {
+            let value = ctx.evaluateScript("(function(){\n\(body)\n})()")
+            XCTAssertNil(ctx.exception)
+            return try XCTUnwrap(value?.toArray() as? [String])
+        }
+        let riichi = script([rec(.riichi, "reach"), rec(.discard, "3p")])
+        XCTAssertEqual(try published(riichi), [])
+        ctx.evaluateScript("""
+            var render = { installed: true, targetRevision: 4, targets: { "1p": [1,0,0] } };
+            window.__nakiHighlight = { state: () => render };
+            """)
+        XCTAssertEqual(try published(riichi), [])
+        ctx.evaluateScript("""
+            window.__nakiPlugins = { recommendationsChanged: function(recs, context) {
+                render.targetRevision++;
+                render.targets = { "1p": [0.6,0.6,0.6,0.55] };
+                const marks = recs[0].actionType === "riichi" ? [recs[1].tile] : context.callTiles;
+                for (const tile of marks) render.targets[tile] = [0.5,1,0.5];
+            }};
+            """)
+        XCTAssertEqual(try published(riichi), ["3p"])
+        let chi = Recommendation(tile: "chi_0", probability: 1, actionType: .chi, consumed: ["4m", "5mr"])
+        let meld = script([chi], snapshot: snapshot([.chi], combination: ["4m|0m"]), sequence: 7)
+        XCTAssertEqual(try published(meld), ["4m", "5mr"])
+        ctx.evaluateScript("render.installed = false;")
+        XCTAssertEqual(try published(riichi), [])
+        ctx.evaluateScript("render.installed = true; delete window.__nakiPlugins;")
+        XCTAssertEqual(try published(meld), [])
+    }
+
     func testOffPublishesNothingAndClears() throws {
         let out = script(show: false, [rec(.pon)], tehai: ["1m"], tsumo: "2m",
                          snapshot: snapshot([.pon], combination: ["3m|3m"]), sequence: 7)
@@ -67,6 +101,22 @@ final class WebSessionHighlightPublishTests: XCTestCase {
         let ctx = try context(script([rec(.pon)], snapshot: snapshot([.pon], combination: ["3m|3m"]), sequence: 7))
         XCTAssertEqual(ctx["callTiles"] as? [String], ["3m", "3m"])
         XCTAssertEqual(ctx["isCallOpportunity"] as? Bool, true)
+    }
+
+    func testHighlightUsesExactRedCombinationAndSelectedKanKind() throws {
+        let chi = Recommendation(tile: "chi_0", probability: 1, actionType: .chi, consumed: ["5mr", "4m"])
+        let op = snapshot([.chi], combination: ["4m|5m", "4m|0m"])
+        let ctx = try context(script([chi], snapshot: op, sequence: 7))
+        XCTAssertEqual(ctx["callTiles"] as? [String], ["4m", "5mr"])
+        let kan = Recommendation(tile: "kan", probability: 1, actionType: .kan, kanKind: .kakan,
+                                 consumed: ["5p", "5p", "5p"], meldTile: "5pr")
+        let options = snapshot([.ankan, .kakan], combination: ["2p", "0p"])
+        let selected = try context(script([kan], snapshot: options, sequence: 7))
+        XCTAssertEqual(selected["callTiles"] as? [String], ["5pr"])
+        for tiles in ["5p|5p|5p", "5p|5p|5p|0p"] {
+            let group = snapshot([.kakan], combination: [tiles])
+            XCTAssertEqual(try context(script([kan], snapshot: group, sequence: 7))["callTiles"] as? [String], ["5pr"])
+        }
     }
 
     func testKanWithSeveralCombinationsPublishesNoCallTiles() throws {

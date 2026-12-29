@@ -256,10 +256,8 @@ class LogManager {
 
         // UI 只顯示 info 以上——trace 是給檔案看的
         if level >= .info {
-            // 保留 hop：是否可改同步未驗證（審查 arch S13 標為推測）
-            DispatchQueue.main.async {
-                Self.append(entry, to: &self.entries, limit: self.maxEntries)
-            }
+            // 記憶體快取和 /logs 同在 MainActor。寫檔仍由序列佇列處理。
+            Self.append(entry, to: &entries, limit: maxEntries)
         }
 
         if fileLoggingEnabled {
@@ -301,9 +299,7 @@ class LogManager {
 
     /// 清空日誌
     func clear() {
-        DispatchQueue.main.async {
-            self.entries.removeAll()
-        }
+        entries.removeAll()
     }
 
     // MARK: - `/logs` 的唯一來源

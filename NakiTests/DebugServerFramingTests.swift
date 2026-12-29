@@ -179,7 +179,6 @@ final class DebugServerLifecycleTests: XCTestCase {
         defer { server.stop() }
 
         for _ in 0..<100 where store.isDebugServerRunning { try await Task.sleep(for: .milliseconds(50)) }
-        try await Task.sleep(for: .milliseconds(100))   // LogManager 經 main.async 追加條目
 
         let resetAt = try XCTUnwrap(firstReset.at, "旗標從未被歸零")
         let lastFailure = try XCTUnwrap(
@@ -212,7 +211,7 @@ final class DebugServerLifecycleTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(store.debugServerPort, held.base + 2)
     }
 
-    func testStopResetsRunningFlagViaCancelledState() async throws {
+    func testStopResetsRunningFlagImmediately() async throws {
         let store = GameStore()
         let server = DebugServer(port: UInt16.random(in: 40000...49000), dependencies: makeTestDependencies(store: store))
         server.start()
@@ -221,8 +220,58 @@ final class DebugServerLifecycleTests: XCTestCase {
 
         server.stop()
 
-        // `stop()` 不碰 store；歸零來自 listener 的 `.cancelled` 回呼
-        for _ in 0..<100 where store.isDebugServerRunning { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(store.isDebugServerRunning)
+    }
+}
+
+extension DebugServerLifecycleTests {
+    private func listener(_ server: DebugServer) -> NWListener? {
+        Mirror(reflecting: server).children.first { $0.label == "listener" }?.value as? NWListener
+    }
+
+    func testMaxPortFailureStopsWithoutRetryingAtZero() throws {
+        let store = GameStore()
+        let server = DebugServer(port: UInt16.max, dependencies: makeTestDependencies(store: store))
+        defer { server.stop() }
+        store.isDebugServerRunning = true
+        server.start()
+        // 在主佇列交還控制權前送入失敗，無需等待或占用固定埠。
+        let pending = try XCTUnwrap(listener(server))
+        let deliver = try XCTUnwrap(pending.stateUpdateHandler)
+        deliver(.failed(.posix(.EADDRINUSE)))
+        XCTAssertNil(listener(server))
+        XCTAssertFalse(store.isDebugServerRunning)
+    }
+
+    func testRetiredListenerCannotPublishAfterRestart() async throws {
+        let store = GameStore()
+        func start(_ port: UInt16) async throws -> DebugServer {
+            let server = DebugServer(port: port, dependencies: makeTestDependencies(store: store))
+            server.start()
+            for _ in 0..<100 where !store.isDebugServerRunning {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(store.isDebugServerRunning)
+            return server
+        }
+        let old = try await start(.random(in: 40000...44000))
+        defer { old.stop() }
+        let retired = try XCTUnwrap(listener(old))
+        let delayed = try XCTUnwrap(retired.stateUpdateHandler)
+        old.stop()
+        XCTAssertFalse(store.isDebugServerRunning)
+        let live = try await start(.random(in: 45000...49000))
+        defer { live.stop() }
+        let expected = live.actualPort
+        // 實際重啟通常先釋放舊 server。保留舊實例及已排入佇列的回呼，固定此排序。
+        delayed(.cancelled)
+        old.stop()
+        XCTAssertTrue(store.isDebugServerRunning)
+        delayed(.ready)
+        XCTAssertEqual(store.debugServerPort, expected)
+        delayed(.failed(.posix(.EADDRINUSE)))
+        XCTAssertNil(listener(old), "停用後的失敗回呼不得另開 listener")
+        XCTAssertTrue(store.isDebugServerRunning)
+        XCTAssertEqual(store.debugServerPort, expected)
     }
 }

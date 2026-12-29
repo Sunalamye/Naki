@@ -17,6 +17,7 @@ class MJAIEventStream {
 
     /// 事件歷史（當前遊戲的所有事件）
     private var eventHistory: [[String: Any]] = []
+    private var awaitingRestoredRound = false
 
     /// 當前的 continuation（用於發送新事件到 stream）
     private var continuation: AsyncStream<[String: Any]>.Continuation?
@@ -50,8 +51,12 @@ class MJAIEventStream {
     ///
     /// 錄的是**送進 Bot 的 MJAI 事件**，不是原始 WS frame：replay 的目的是
     /// 重跑決策，而決策的輸入就是這一層。原始 frame 另有 liqi log 可查。
-    let recorder = GameRecorder(
-        directory: LogManager.shared.logDirectory.appendingPathComponent("games", isDirectory: true))
+    let recorder: GameRecorder
+
+    init(recorder: GameRecorder? = nil) {
+        self.recorder = recorder ?? GameRecorder(
+            directory: LogManager.shared.logDirectory.appendingPathComponent("games", isDirectory: true))
+    }
 
     /// 事件歷史數量
     var eventCount: Int { eventHistory.count }
@@ -74,6 +79,7 @@ class MJAIEventStream {
         continuation = nil
 
         // 清空歷史
+        awaitingRestoredRound = false
         eventHistory = []
         isGameInProgress = true
         recorder.startGame()
@@ -87,6 +93,7 @@ class MJAIEventStream {
         consumerTask = nil
         continuation?.finish()
         continuation = nil
+        awaitingRestoredRound = false
         eventHistory = []
         isGameInProgress = false
         recorder.finishGame()
@@ -94,9 +101,54 @@ class MJAIEventStream {
 
     // MARK: - Event Emission
 
+    /// 斷線或同場重新認證先保留原局，只有收到有效局首才知道需要替換。
+    func expectRestoredRound() {
+        awaitingRestoredRound = isGameInProgress
+    }
+
+    private var unfinishedRound: Int? {
+        let boundary = eventHistory.lastIndex {
+            let type = $0["type"] as? String
+            return type == "start_kyoku" || type == "end_kyoku" || type == "start_game" || type == "end_game"
+        }
+        guard let boundary, eventHistory[boundary]["type"] as? String == "start_kyoku" else { return nil }
+        return boundary
+    }
+
+    /// 新局開頭遭拒也代表上一段已過期。移除殘段不製造結算，也不觸發確認。
+    func discardUnfinishedRound() {
+        awaitingRestoredRound = false
+        guard let start = unfinishedRound else { return }
+        eventHistory.removeSubrange(start...)
+        recorder.truncate(to: start)
+    }
+
+    private func replaceOpenRoundIfNeeded(_ event: [String: Any]) {
+        guard let wind = event["bakaze"] as? String, let round = event["kyoku"] as? Int,
+              let honba = event["honba"] as? Int else { return }
+        defer { awaitingRestoredRound = false }
+        guard let start = unfinishedRound else { return }
+        let prior = eventHistory[start]
+        let sameRound = prior["bakaze"] as? String == wind && prior["kyoku"] as? Int == round
+            && prior["honba"] as? Int == honba
+        if sameRound || awaitingRestoredRound { discardUnfinishedRound() }
+    }
+
     /// 發送事件（保存到歷史 + yield 給消費者）
     func emit(_ event: [String: Any]) {
-        // 保存到歷史
+        switch event["type"] as? String {
+        case "start_kyoku":
+            replaceOpenRoundIfNeeded(event)
+        case "end_game" where awaitingRestoredRound:
+            // 斷線期間已終局，沒有可取代舊片段的局首或結算，只保留完整的局。
+            discardUnfinishedRound()
+        case "end_kyoku":
+            awaitingRestoredRound = false
+            // 協調器已處理局末確認。沒有有效局首時，錄影與重播不能只有局末。
+            guard unfinishedRound != nil else { return }
+        default:
+            break
+        }
         eventHistory.append(event)
         recorder.record(event)
 
@@ -165,6 +217,7 @@ class MJAIEventStream {
 
     /// 停止消費者（保留歷史以便重連時重放）
     func stopConsumer() {
+        expectRestoredRound()
         mjaiLog("[MJAIEventStream] 停止消費者 (歷史已保留: \(eventHistory.count) 個事件)", level: .info)
         consumerTask?.cancel()
         consumerTask = nil
@@ -196,7 +249,7 @@ class MJAIEventStream {
     func getIs3P() -> Bool {
         for event in eventHistory {
             if (event["type"] as? String) == "start_game" {
-                return (event["is3P"] as? Bool) ?? false
+                return (event["is3P"] as? Bool) ?? ((event["names"] as? [String])?.count == 3)
             }
         }
         return false

@@ -1085,7 +1085,7 @@ extension NakiActions {
 
 // MARK: - 熱插拔插件開關
 
-/// 開關插件（免 reload）。真實實作把工作交給 `NakiRuntime.setPluginEnabled`：
+/// 開關插件（帶守衛的插件啟用需重載）。真實實作把工作交給 `NakiRuntime.setPluginEnabled`：
 /// 持久化到 `enabledPluginIds` + 對當前頁面注入 enable/disable JS。
 struct SetPluginEnabledAction {
 
@@ -1400,7 +1400,7 @@ struct ChooseServerAction {
 
 // MARK: - 雲端探測
 
-/// 設定頁自動探測的結果。`models` 為 nil＝這次沒取到，呼叫端保留上一份清單。
+/// 設定頁自動探測的結果。`models` 為 nil＝這次沒取到，不能沿用前次方案的清單。
 enum CloudKeyProbe: Equatable {
   case invalidURL
   case ok(CloudKeyStatus, models: [CloudModelInfo]?)

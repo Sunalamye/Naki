@@ -149,7 +149,7 @@ nonisolated enum PluginLoadFailure: Sendable, Equatable {
 extension PluginManifest {
     /// 載入（`PluginRegistry.load`）與匯入預覽（`PluginImportSource.finalize`）共用的規則；
     /// 順序即優先序。`directoryName` 只有載入時有（匯入時還沒有目錄），給了才驗 id 與它相同。
-    func validate(directoryName: String? = nil) -> PluginLoadFailure? {
+    nonisolated func validate(directoryName: String? = nil) -> PluginLoadFailure? {
         // id／entry 會被內插進路徑與注入 script：字元集不合就整個插件不載入
         guard PluginRegistry.isSafeName(id) else {
             return .manifestInvalid(L10n.text("id 只允許 A-Z a-z 0-9 . _ -，且不得以 . 開頭或含 .."))
@@ -201,6 +201,9 @@ nonisolated struct PluginDescriptor: Sendable {
     var sourceURL: URL?
 
     var isValid: Bool { manifest != nil && failure == nil }
+
+    /// 守衛與插件的登入前狀態都屬於同一頁。不能只在頁面中途換掉其中一方。
+    var requiresPageReload: Bool { manifest?.sendGuard?.isEmpty == false }
 
     var settingsPageURL: URL? {
         manifest?.settingsUI.map { directory.appendingPathComponent($0) }
@@ -415,13 +418,15 @@ nonisolated enum PluginRegistry {
     static func enableScript(for descriptor: PluginDescriptor,
                              overrides: [String: Any] = [:],
                              mayModifyOutbound: Bool = false) -> String? {
-        guard let manifest = descriptor.manifest,
+        guard !descriptor.requiresPageReload,
+              let manifest = descriptor.manifest,
               let source = descriptor.entrySource,
               let grantJSON = grantJSON(for: manifest, overrides: overrides) else { return nil }
         let idLit = jsStringLiteral(descriptor.id)
         return """
         window.__nakiPluginsMayModifyOutbound = \(mayModifyOutbound ? "true" : "false");
-        if (window.__nakiPlugins && window.__nakiPlugins.setGrant) {
+        if (window.__nakiPlugins && window.__nakiPlugins.setGrant
+            && !window.__nakiPlugins.requiresPageReload?.(\(idLit))) {
           window.__nakiPlugins.disable(\(idLit));
           window.__nakiPlugins.setGrant(\(idLit), \(grantJSON));
           try {
@@ -458,7 +463,7 @@ nonisolated enum PluginRegistry {
     ///
     /// destructive——但可逆（重新匯入／放檔案即可）。preflight：目錄
     /// **必須真的在 Plugins root 底下**（擋 `..` 的路徑穿越）。已不存在視為成功。
-    /// 呼叫端（NakiRuntime）負責移除前先熱停用（從頁面卸掉 + 清 enabledPluginIds）。
+    /// 呼叫端（NakiRuntime）於成功後熱停用並移除啟用設定，失敗不變更啟用狀態。
     /// 回傳 nil＝成功；非 nil＝錯誤訊息。
     static func remove(directory: URL, root: URL? = pluginsDirectory) -> String? {
         guard let root else { return L10n.text("找不到插件目錄") }

@@ -323,3 +323,42 @@ final class JSContractTests: XCTestCase {
                        "uninstall 屬於 __nakiHighlight")
     }
 }
+
+extension JSContractTests {
+    /// 磁碟上的新版本即使已移除 sendGuard，也要先問當前頁面的舊實例。
+    func testGuardedPageKeepsItsInstanceWhenManifestDropsGuard() throws {
+        func descriptor(guarded: Bool) throws -> PluginDescriptor {
+            let method = ".lq.Lobby.changeCharacterSkin"
+            var fields: [String: Any] = [
+                "schemaVersion": 1, "apiVersion": 1, "id": "view", "name": "view",
+                "version": "1", "entry": "plugin.js", "capabilities": ["observe"], "methods": [method]
+            ]
+            if guarded { fields["sendGuard"] = [method] }
+            let manifest = try JSONDecoder().decode(PluginManifest.self, from: JSONSerialization.data(withJSONObject: fields))
+            let source = """
+                if (window.__nakiPlugins.register({id: "view", onDisable: function () { ++stops; }})) {
+                    ++starts;
+                }
+                """
+            return PluginDescriptor(id: "view", directory: FileManager.default.temporaryDirectory,
+                                    manifest: manifest, entrySource: source, failure: nil)
+        }
+        let hot = try XCTUnwrap(PluginRegistry.enableScript(for: descriptor(guarded: false)))
+        for guarded in [true, false] {
+            let page = try loadedPage()
+            page.evaluateScript("var starts = 0, stops = 0;")
+            let boot = try XCTUnwrap(PluginRegistry.buildInjectionScript(
+                descriptors: [descriptor(guarded: guarded)], enabled: ["view"]))
+            page.evaluateScript(boot)
+            XCTAssertNil(page.exception)
+            XCTAssertEqual(page.evaluateScript("starts")?.toInt32(), 1)
+            page.evaluateScript(hot)
+            XCTAssertNil(page.exception)
+            XCTAssertEqual(page.evaluateScript("starts")?.toInt32(), guarded ? 1 : 2)
+            XCTAssertEqual(page.evaluateScript("stops")?.toInt32(), guarded ? 0 : 1)
+            page.evaluateScript(PluginRegistry.disableScript(id: "view"))
+            XCTAssertNil(page.exception)
+            XCTAssertEqual(page.evaluateScript("stops")?.toInt32(), guarded ? 1 : 2)
+        }
+    }
+}

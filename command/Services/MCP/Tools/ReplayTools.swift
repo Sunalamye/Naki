@@ -138,12 +138,15 @@ enum ReplaySupport {
         else {
             throw MCPToolError.invalidParameter("file", expected: "含 start_game 且帶 id 的錄影")
         }
-        let is3P = (startGame["is3P"] as? Bool) ?? false
+        let is3P = (startGame["is3P"] as? Bool) ?? ((startGame["names"] as? [String])?.count == 3)
 
         // 錄影沒有 oplist：全新空 store，不讀 live 牌局的授權
         let controller = NativeBotController(operations: LiqiOperationStore())
         guard let seat = UInt8(exactly: playerId) else {
             throw MCPToolError.invalidParameter("file", expected: "start_game.id 在 0–255 的錄影")
+        }
+        guard seat < (is3P ? 3 : 4) else {
+            throw MCPToolError.invalidParameter("file", expected: "start_game.id 在該局座位範圍內的錄影")
         }
         try controller.createBot(playerId: seat, is3P: is3P)
         defer { controller.deleteBot() }
@@ -154,7 +157,10 @@ enum ReplaySupport {
 
         for (index, event) in events.enumerated() {
             do {
-                let response = try await controller.react(event: event)
+                // 離線錄影只有當時的序號，沒有對應的操作表。不可比對或借用即時授權。
+                var offline = event
+                offline.removeValue(forKey: MJAIEventKey.oplistSequence)
+                let response = try await controller.react(event: offline)
                 guard let response else { continue }
                 totalDecisions += 1
                 if decisions.count < limit {

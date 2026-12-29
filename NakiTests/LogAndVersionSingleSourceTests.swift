@@ -296,3 +296,19 @@ final class LogAndVersionSingleSourceTests: XCTestCase {
         XCTAssertTrue(LogManager.recentEntries(entries, limit: 0).isEmpty)
     }
 }
+
+extension LogAndVersionSingleSourceTests {
+    @MainActor
+    func testLogWriteAndClearAreVisibleInSameTurn() {
+        let log = LogManager.shared
+        let previous = log.entries
+        defer { log.entries = previous }
+        let label = UUID().uuidString
+        log.log(label)
+        XCTAssertEqual(log.recentEntries(search: label).map(\.message), [label])
+        XCTAssertTrue(log.recentLogLines().contains { $0.hasSuffix(label) })
+        log.clear()
+        XCTAssertTrue(log.recentEntries().isEmpty)
+        XCTAssertTrue(log.recentLogLines().isEmpty)
+    }
+}

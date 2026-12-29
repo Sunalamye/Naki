@@ -308,6 +308,7 @@
         var BASELINE_SIG_LIMIT = 4096;
 
         var targets = {};          // tile 名稱 -> [r,g,b]
+        var targetRevision = 0;
         var targetCount = 0;       // Object.keys(targets).length 的快取（每個 draw 都要看）
         var popupColor = null;
         var installed = false;
@@ -778,6 +779,7 @@
         window.__nakiHighlight = {
             /// list: [{tile:"9m", color:[r,g,b]}] 或 color:[r,g,b,a]；popup: [r,g,b] 或 null
             set: function (list, popup) {
+                targetRevision++;
                 targets = {};
                 (list || []).forEach(function (m) { targets[m.tile] = m.color; });
                 targetCount = Object.keys(targets).length;
@@ -790,6 +792,7 @@
             /// 不帶參數維持原行為——只是不再染，hook 留著，基準線也留著。
             /// 每次切 `.off` 都整組拆掉會讓下一次開啟必須重新收 120 幀基準線。
             clear: function (full) {
+                targetRevision++;
                 targets = {};
                 targetCount = 0;
                 popupColor = null;
@@ -799,7 +802,7 @@
             /// 明確解除安裝（回 true 代表所有 wrapper 都還原了）
             uninstall: function () { return uninstall(); },
             state: function () {
-                return { targets: targets, popup: popupColor,
+                return { targets: targets, targetRevision: targetRevision, popup: popupColor,
                          installed: installed,
                          tinted: tintedCount, totalFrames: totalFrames,
                          tileCandidates: tileCandidates, rejectedTiles: rejectedTiles, uvSamples: uvSamples,

@@ -23,13 +23,43 @@ final class AkagiSanmaBot: MahjongBot {
 
     private let engine: SanmaEngine
     private let seat: Int
+    private var acceptedRiichi = Set<Int>()
     private let snapshot: () -> LiqiOperationSnapshot?
 
+    // 套件 0.6.0 的 drawable/currentPlayer 只能由逐筆 feed 改變。快照沒有過去的
+    // 摸牌序，不能為了改計數捏造一串摸牌。用伺服器值約束下一次決策。
+    private var restoredWall: Int?
+    private var restoredTurn: Int?
+    private(set) var restoredFuriten = false
+    var tilesLeft: Int { restoredWall ?? engine.state.drawable }
+    var currentPlayer: Int? { restoredTurn ?? engine.state.currentPlayer }
+
+    /// 按座位補牌河不能推斷全桌最後捨牌。到第一張真實捨牌前隱去模型的這一格。
+    private final class History {
+        var unknownLastDiscard = false
+        func observation(_ input: [Float]) -> [Float] {
+            guard unknownLastDiscard else { return input }
+            var result = input
+            let start = SanmaEncInput.lastDiscardChannel * SanmaTiles.count
+            for index in start..<(start + SanmaTiles.count) { result[index] = 0 }
+            return result
+        }
+    }
+    private let history = History()
+
     init(playerId: UInt8, snapshot: @escaping () -> LiqiOperationSnapshot?,
-         engine: SanmaEngine? = nil) throws {
+         engine: SanmaEngine? = nil, forward: (([Float]) -> [Float])? = nil) throws {
+        guard playerId < 3 else { throw NativeBotError.invalidEvent }
         seat = Int(playerId)
         self.snapshot = snapshot
-        self.engine = try engine ?? SanmaEngine(seat: Int(playerId))
+        if let engine {
+            self.engine = engine
+        } else {
+            let predict = try forward ?? SanmaModel.bundled().forward
+            self.engine = SanmaEngine(seat: Int(playerId)) { [history] input in
+                predict(history.observation(input))
+            }
+        }
     }
 
     /// `@MainActor` class 在 NakiTests host 釋放會 SIGABRT（見 CLAUDE.md「專案結構的坑」）
@@ -42,7 +72,18 @@ final class AkagiSanmaBot: MahjongBot {
                     isLocal: true)
     }
 
-    func reset() { engine.reset() }
+    func reset() {
+        engine.reset()
+        clearRound()
+    }
+
+    private func clearRound() {
+        acceptedRiichi.removeAll()
+        restoredWall = nil
+        restoredTurn = nil
+        restoredFuriten = false
+        history.unknownLastDiscard = false
+    }
 
     /// oplist 型別 → 引擎動作類別。chi（三麻沒有）與 none 不授權任何類別。
     nonisolated static func authorizedKinds(_ snapshot: LiqiOperationSnapshot?,
@@ -66,26 +107,84 @@ final class AkagiSanmaBot: MahjongBot {
         })
     }
 
-    func react(events: [[String: Any]]) async throws -> BotReaction? {
-        for event in events { engine.feed(event) }
-        guard let last = events.last else { return nil }
-        // 自家槓之後要等嶺上牌：此刻的捨牌建議沒看過新牌，不能當決策（槓事件沒有 oplist seq，擋不住）
-        let type = last["type"] as? String
-        let isMine = last["actor"] as? Int == seat
-        if isMine, ["ankan", "kakan", "daiminkan"].contains(type) { return nil }
-        // 本地授權讀 pending，雲端讀事件上的序號；兩者不同代表 consumer 落後於 oplist，授權可能來自下一批
-        let eventSequence = events.compactMap { $0[MJAIEventKey.oplistSequence] as? UInt64 }.last
-        let pending = snapshot()
-        let pendingSequence = pending?.sequence
-        if eventSequence != pendingSequence {
-            botLog("[AkagiSanmaBot] 授權序號與事件不一致：pending=\(pendingSequence.map(String.init) ?? "nil")，事件=\(eventSequence.map(String.init) ?? "nil")（\(type ?? "?")）")
+    /// 復原已知的牌河和立直。只在引擎副本還回它稍後會扣的牌。
+    /// 用 reach + 既有捨牌設宣言旗標，不能再用 reach_accepted 扣一次點數。
+    private func restoreOpening(_ event: [String: Any]) throws {
+        let info = try RoundSnapshot.read(event, players: 3)
+        let consumed = event[MJAIEventKey.snapshotConsumed] as? [String] ?? []
+        guard var hands = event["tehais"] as? [[String]], hands.indices.contains(seat),
+              consumed.count <= 16, consumed.allSatisfy({ SanmaTiles.tid(mjai: $0) != nil })
+        else { throw NativeBotError.invalidEvent }
+        var input = event
+        hands[seat] += consumed + (info?.rivers[seat] ?? [])
+        input["tehais"] = hands
+        guard engine.feed(input) else { throw NativeBotError.invalidEvent }
+        guard let info else { return }
+        restoredWall = info.tilesLeft
+        restoredTurn = info.turn
+        restoredFuriten = info.furiten
+        acceptedRiichi = Set(info.riichi)
+        // 先移除自家暫放的棄牌，再處理他家的牌河，避免用過大的手牌計算吃碰。
+        for index in 0..<3 {
+            let actor = (seat + index) % 3
+            let river = info.rivers[actor]
+            for (i, tile) in river.enumerated() {
+                if i == river.count - 1, acceptedRiichi.contains(actor) {
+                    guard engine.feed(["type": "reach", "actor": actor]) else { throw NativeBotError.invalidEvent }
+                }
+                guard engine.feed(["type": "dahai", "actor": actor, "pai": tile])
+                else { throw NativeBotError.invalidEvent }
+                history.unknownLastDiscard = true
+            }
         }
-        guard let decision = engine.decide(authorized: Self.authorizedKinds(pending, seat: seat))
-        else { return nil }
+    }
+
+    private func observeLive(_ event: [String: Any]) {
+        switch event["type"] as? String {
+        case "tsumo":
+            if let left = restoredWall { restoredWall = max(0, left - 1) }
+            if event["actor"] as? Int == seat, !acceptedRiichi.contains(seat) { restoredFuriten = false }
+            restoredTurn = nil
+        case "dahai":
+            history.unknownLastDiscard = false
+            restoredTurn = nil
+        case "pon", "ankan", "kakan", "daiminkan", "kita", "nukidora":
+            restoredTurn = nil
+        default: break
+        }
+    }
+
+    func react(events: [[String: Any]]) async throws -> BotReaction? {
+        for event in events {
+            let restoring = event[MJAIEventKey.fromSnapshot] as? Bool == true
+            switch event["type"] as? String {
+            case "start_game", "end_game": reset()
+            case "start_kyoku":
+                clearRound()
+                if restoring { try restoreOpening(event); continue }
+            case "reach_accepted":
+                if let actor = event["actor"] as? Int, !acceptedRiichi.insert(actor).inserted { continue }
+            default: break
+            }
+            guard engine.feed(event) else { throw NativeBotError.invalidEvent }
+            if !restoring { observeLive(event) }
+        }
+        guard let last = events.last, last[MJAIEventKey.fromSnapshot] as? Bool != true,
+              MahjongDecisionPoint.isDecision(last, seat: seat) else { return nil }
+        let pending = snapshot()
+        if let sequence = last[MJAIEventKey.oplistSequence] as? UInt64, sequence != pending?.sequence {
+            // 事件仍要進規則引擎重建手牌，不可套用下一筆授權。
+            return nil
+        }
+        if let pending, pending.seat != seat { return nil }
+        var allowed = Self.authorizedKinds(pending, seat: seat)
+        if restoredFuriten { allowed.remove(.ron) }
+        if tilesLeft == 0 { allowed.subtract([.pon, .daiminkan, .riichi, .ankan, .kakan, .kita]) }
+        guard let decision = engine.decide(authorized: allowed) else { return nil }
 
         // 自家碰完 mjai 不再送事件，但需要新的捨牌建議（同 BundledCoreMLBot）
-        let isMyPon = type == "pon" && isMine
-        return BotReaction(action: isMyPon ? nil : mjai(decision.action),
+        let isMyPon = last["type"] as? String == "pon"
+        return BotReaction(action: isMyPon ? nil : mjai(decision.action, actor: last["actor"] as? Int),
                            recommendations: recommendations(decision),
                            source: Self.source,
                            forced: decision.forced)
@@ -105,7 +204,7 @@ final class AkagiSanmaBot: MahjongBot {
         }
     }
 
-    private func mjai(_ a: SanmaAction) -> [String: Any] {
+    private func mjai(_ a: SanmaAction, actor: Int?) -> [String: Any] {
         var e: [String: Any] = ["actor": seat]
         if let t = a.tile { e["pai"] = Self.mjai(tile: t) }
         if !a.consumed.isEmpty { e["consumed"] = a.consumed.map(Self.mjai(tile:)) }
@@ -122,7 +221,8 @@ final class AkagiSanmaBot: MahjongBot {
         case .kakan: e["type"] = "kakan"
         case .ron:
             e["type"] = "hora"
-            e["target"] = lastDiscarder
+            // 榮和也可能來自拔北或加槓，上一張捨牌者不一定是放銃者。
+            e["target"] = actor
         case .tsumo:
             e["type"] = "hora"
             e["target"] = seat
@@ -142,8 +242,9 @@ final class AkagiSanmaBot: MahjongBot {
 
         for (index, (action, prob)) in decision.candidates.enumerated() {
             let p = Double(prob)
-            let detail = action.consumed.isEmpty
-                ? nil : action.consumed.map(Self.mjai(tile:)).joined(separator: "·")
+            let consumed = action.consumed.isEmpty ? nil : action.consumed.map(Self.mjai(tile:))
+            let detail = consumed?.joined(separator: "·")
+            let meldTile = action.tile.map(Self.mjai(tile:))
             switch action.kind {
             case .discard:
                 action.tile.map { add(Recommendation(tile: Self.mjai(tile: $0), probability: p, actionType: .discard)) }
@@ -153,14 +254,17 @@ final class AkagiSanmaBot: MahjongBot {
                 if index == 0, let t = action.tile {
                     add(Recommendation(tile: Self.mjai(tile: t), probability: p, actionType: .discard))
                 }
-            case .pon: add(Recommendation(tile: "pon", probability: p, actionType: .pon, detail: detail))
+            case .pon:
+                add(Recommendation(tile: "pon", probability: p, actionType: .pon, detail: detail,
+                                   consumed: consumed, meldTile: meldTile))
             case .daiminkan, .ankan, .kakan:
                 let kind: LiqiOperationType = switch action.kind {
                 case .ankan: .ankan
                 case .kakan: .kakan
                 default: .minkan
                 }
-                add(Recommendation(tile: "kan", probability: p, actionType: .kan, detail: detail, kanKind: kind))
+                add(Recommendation(tile: "kan", probability: p, actionType: .kan, detail: detail, kanKind: kind,
+                                   consumed: consumed, meldTile: meldTile))
             case .ron, .tsumo: add(Recommendation(tile: "hora", probability: p, actionType: .hora))
             case .kyushu: add(Recommendation(tile: "ryukyoku", probability: p, actionType: .ryukyoku))
             case .kita: add(Recommendation(tile: "kita", probability: p, actionType: .kita))

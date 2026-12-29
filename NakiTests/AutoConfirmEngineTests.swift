@@ -36,11 +36,11 @@ final class AutoConfirmEngineTests: XCTestCase {
                                          fields: [:], receivedAt: Date()))
     }
 
-    private func sendFailure() -> LiqiToolSendOutcome {
+    private func sendFailure(_ reason: String = "send_failed") -> LiqiToolSendOutcome {
         LiqiToolSendOutcome(
             sent: LiqiSendResult(method: ".lq.FastTest.confirmNewRound",
                                  msgId: 60001, byteCount: 20, success: false,
-                                 detail: "no_game_gateway_connection"),
+                                 detail: reason),
             response: nil)
     }
 
@@ -415,7 +415,218 @@ final class AutoConfirmEngineTests: XCTestCase {
 
     // MARK: - 生命週期訊號
 
-    /// 沒有 end_kyoku 就沒有待確認：runConfirmCycle 直接 .noPending，一次都不送
+    func testDuplicateEndKeepsAcknowledgmentAndCannotRestartExhaustedBudget() async {
+        var calls = 0
+        var now = Date(timeIntervalSince1970: 100)
+        let engine = makeEngine(mode: .auto, maxWatchdogResends: 0, clock: { now }) {
+            calls += 1
+            return self.confirmed()
+        }
+        engine.roundDidEnd()
+        _ = await engine.runConfirmCycle()
+        engine.roundDidEnd()
+        let waiting = await engine.runConfirmCycle()
+        XCTAssertEqual(waiting, .awaitingRound)
+        now.addTimeInterval(7)
+        let abandoned = await engine.runConfirmCycle()
+        XCTAssertEqual(abandoned, .abandoned)
+        engine.roundDidEnd()
+        let duplicate = await engine.runConfirmCycle()
+        XCTAssertEqual(duplicate, .noPending)
+        XCTAssertEqual(calls, 1)
+        engine.roundDidBegin()
+        engine.roundDidEnd()
+        _ = await engine.runConfirmCycle()
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testNeverAcknowledgedStopsAfterBudgetEvenWithoutOplist() async {
+        var calls = 0
+        var warnings: [AutoPlayStall] = []
+        let engine = makeEngine(mode: .auto, maxWatchdogResends: 2, onStall: {
+            if let stall = $0 { warnings.append(stall) }
+        }, confirmSend: {
+            calls += 1
+            return self.sendFailure()
+        })
+        engine.roundDidEnd()
+        for _ in 0..<3 {
+            let result = await engine.runConfirmCycle()
+            XCTAssertEqual(result, .dispatched(.failed(attempts: 3)))
+        }
+        let last = await engine.runConfirmCycle()
+        XCTAssertEqual(last, .abandoned)
+        XCTAssertEqual(calls, 9)
+        XCTAssertFalse(engine.confirmPending)
+        XCTAssertEqual(warnings.last?.reason, "confirmStalled")
+        XCTAssertEqual(warnings.last?.sinceSequence, 0)
+        let next = await engine.runConfirmCycle()
+        XCTAssertEqual(next, .noPending)
+    }
+
+    func testPausedConfirmationKeepsBudgetButRestartsOnlyTheStallClock() async {
+        for tick in [false, true] {
+            var mode = AutoPlayMode.auto
+            var now = Date(timeIntervalSince1970: 3_420_000)
+            var sent = 0
+            var reports: [AutoPlayStall] = []
+            var t = AutoPlayEngine.Timing()
+            t.confirmAckWatchdog = 5
+            t.confirmMaxWatchdogResends = 1
+            t.confirmGrace = 0
+            t.clock = { now }
+            t.confirmSend = { sent += 1; return self.confirmed() }
+            let engine = AutoPlayEngine(store: LiqiOperationStore(), sender: LiqiActionSender(),
+                                        timing: t, context: { .init(mode: mode) },
+                                        onStallChanged: { if let value = $0 { reports.append(value) } })
+            engine.roundDidEnd()
+            _ = await engine.runConfirmCycle()
+            let ack = engine.confirmAckedAt
+            mode = .off
+            if tick { _ = await engine.runConfirmCycle() } else { engine.modeDidChange() }
+            now = now.addingTimeInterval(60)
+            engine.roundDidEnd()
+            XCTAssertEqual(engine.confirmAckedAt, ack)
+            mode = .auto
+            engine.modeDidChange()
+            let resumed = await engine.runConfirmCycle()
+            XCTAssertEqual(resumed, .dispatched(.confirmed(attempts: 1)))
+            XCTAssertEqual(sent, 2)
+            XCTAssertTrue(reports.isEmpty)
+            now = now.addingTimeInterval(6)
+            let last = await engine.runConfirmCycle()
+            XCTAssertEqual(last, .abandoned)
+            XCTAssertEqual(sent, 2)
+            XCTAssertEqual(reports.last?.elapsedSeconds, 6)
+        }
+    }
+
+    func testNewRoundInterruptsConfirmationGraceAndRetryDelay() async throws {
+        for grace in [true, false] {
+            var t = AutoPlayEngine.Timing()
+            t.confirmGrace = grace ? 1.5 : 0
+            t.confirmPolicy = .init(maxAttempts: 2, delay: 1.5, awaitResponseMs: 0)
+            var sends = 0
+            t.confirmSend = { sends += 1; return self.sendFailure() }
+            let engine = AutoPlayEngine(store: LiqiOperationStore(), sender: LiqiActionSender(),
+                                        timing: t, context: { .init(mode: .auto) })
+            engine.roundDidEnd()
+            let run = Task { await engine.runConfirmCycle() }
+            defer { run.cancel(); engine.stop() }
+            let limit = ProcessInfo.processInfo.systemUptime + 0.5
+            while engine.state == .idle && ProcessInfo.processInfo.systemUptime < limit { await Task.yield() }
+            engine.wake()
+            try await Task.sleep(nanoseconds: 40_000_000)
+            XCTAssertEqual(sends, grace ? 0 : 1)
+            let changed = ProcessInfo.processInfo.systemUptime
+            engine.roundDidBegin()
+            let result = await run.value
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - changed, 0.65)
+            XCTAssertEqual(result, .dispatched(.superseded))
+            XCTAssertEqual(sends, grace ? 0 : 1)
+            XCTAssertFalse(engine.confirmPending)
+        }
+    }
+
+    func testInactiveTimeDoesNotReportStallBeforeFirstConfirmation() async {
+        for initial in [AutoPlayMode.recommend, .off] {
+            var mode = initial
+            var now = Date(timeIntervalSince1970: 3210000)
+            var sent = 0
+            var reports: [String] = []
+            var timing = AutoPlayEngine.Timing()
+            timing.confirmGrace = 0
+            timing.confirmAckWatchdog = 6
+            timing.clock = { now }
+            timing.confirmSend = { sent += 1; return self.confirmed() }
+            let engine = AutoPlayEngine(store: LiqiOperationStore(), sender: LiqiActionSender(),
+                                        timing: timing, context: { .init(mode: mode) },
+                                        onStallChanged: { stall in
+                if let stall { reports.append("\(stall.reason)@\(sent)") }
+            })
+            engine.roundDidEnd()
+            now = now.addingTimeInterval(9)
+            let paused = await engine.runConfirmCycle()
+            XCTAssertEqual(paused, .skipped(.notAutoMode))
+            XCTAssertTrue(reports.isEmpty)
+            mode = .auto
+            engine.modeDidChange()
+            let result = await engine.runConfirmCycle()
+            XCTAssertEqual(result, .dispatched(.confirmed(attempts: 1)))
+            XCTAssertEqual(sent, 1)
+            XCTAssertTrue(reports.isEmpty, "停用期間不應計入首次確認逾時")
+        }
+    }
+
+    func testFailedConfirmationCannotRetryIntoAnotherPendingRound() async {
+        var engine: AutoPlayEngine!
+        var calls = 0
+        engine = makeEngine(mode: .auto, confirmSend: {
+            calls += 1
+            if calls == 1 {
+                engine.roundDidBegin()
+                engine.roundDidEnd()
+                return self.sendFailure()
+            }
+            return self.confirmed()
+        })
+        defer { engine = nil }
+        engine.roundDidEnd()
+        let stale = await engine.runConfirmCycle()
+        XCTAssertEqual(stale, .dispatched(.superseded))
+        XCTAssertEqual(calls, 1, "舊請求失敗後不可對新局重送")
+        XCTAssertTrue(engine.confirmPending)
+        XCTAssertNil(engine.confirmAckedAt)
+        let current = await engine.runConfirmCycle()
+        XCTAssertEqual(current, .dispatched(.confirmed(attempts: 1)))
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testOldConfirmationCannotAcknowledgeAnotherPendingRound() async {
+        var engine: AutoPlayEngine!
+        var calls = 0
+        engine = makeEngine(mode: .auto, confirmSend: {
+            calls += 1
+            if calls == 1 {
+                engine.roundDidBegin()
+                engine.roundDidEnd()
+            }
+            return self.confirmed()
+        })
+        defer { engine = nil }
+        engine.roundDidEnd()
+        let stale = await engine.runConfirmCycle()
+        XCTAssertEqual(stale, .dispatched(.superseded))
+        XCTAssertTrue(engine.confirmPending)
+        XCTAssertNil(engine.confirmAckedAt)
+        let current = await engine.runConfirmCycle()
+        XCTAssertEqual(current, .dispatched(.confirmed(attempts: 1)))
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testModeSwitchDuringConfirmFailureStopsRetrying() async {
+        var mode = AutoPlayMode.auto
+        var attempts = 0
+        var timing = AutoPlayEngine.Timing()
+        timing.confirmGrace = 0
+        timing.confirmPolicy = .init(maxAttempts: 3, delay: 0, awaitResponseMs: 0)
+        timing.confirmSend = {
+            attempts += 1
+            mode = .off
+            return self.sendFailure()
+        }
+        let engine = AutoPlayEngine(store: LiqiOperationStore(), sender: LiqiActionSender(),
+                                    timing: timing, context: { .init(mode: mode) })
+        engine.roundDidEnd()
+        let result = await engine.runConfirmCycle()
+        XCTAssertEqual(result, .dispatched(.superseded))
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(engine.confirmPending)
+        XCTAssertNil(engine.confirmAckedAt)
+        let paused = await engine.runConfirmCycle()
+        XCTAssertEqual(paused, .skipped(.notAutoMode))
+    }
+
     func testNoPendingDoesNothing() async {
         var calls = 0
         let engine = makeEngine(mode: .auto,
@@ -465,5 +676,54 @@ final class AutoConfirmEngineTests: XCTestCase {
         XCTAssertTrue(engine.confirmPending)
         engine.stop()
         XCTAssertFalse(engine.confirmPending)
+    }
+}
+
+extension AutoConfirmEngineTests {
+    func testOfflineDoesNotSpendConfirmationBatchesOrRearmCompletedHands() async {
+        for reason in ["no_open_majsoul_connection", "no_game_gateway_connection"] {
+            var attempts = 0
+            var online = false
+            let engine = makeEngine(mode: .fullAuto, maxWatchdogResends: 0) {
+                attempts += 1
+                return online ? self.confirmed() : self.sendFailure(reason)
+            }
+            engine.roundDidEnd()
+            for _ in 0..<8 {
+                let cycle = await engine.runConfirmCycle()
+                XCTAssertEqual(cycle, .dispatched(.offline))
+            }
+            XCTAssertEqual(attempts, 8, "沒有連線時，每輪最多嘗試一次")
+            XCTAssertTrue(engine.confirmPending)
+            online = true
+            let resumed = await engine.runConfirmCycle()
+            XCTAssertEqual(resumed, .dispatched(.confirmed(attempts: 1)))
+            XCTAssertEqual(attempts, 9)
+            engine.roundDidBegin()
+            let alreadyAdvanced = await engine.runConfirmCycle()
+            XCTAssertEqual(alreadyAdvanced, .noPending)
+            online = false
+            engine.roundDidEnd()
+            _ = await engine.runConfirmCycle()
+            engine.gameDidEnd()
+            online = true
+            let finished = await engine.runConfirmCycle()
+            XCTAssertEqual(finished, .noPending)
+            XCTAssertEqual(attempts, 10)
+        }
+    }
+
+    func testFailureBeforeDisconnectStillSpendsOneBatch() async {
+        var attempts = 0
+        let engine = makeEngine(mode: .auto, maxWatchdogResends: 0) {
+            attempts += 1
+            return attempts == 1 ? self.sendFailure() : self.sendFailure("no_game_gateway_connection")
+        }
+        engine.roundDidEnd()
+        let interrupted = await engine.runConfirmCycle()
+        let exhausted = await engine.runConfirmCycle()
+        XCTAssertEqual(interrupted, .dispatched(.failed(attempts: 1)))
+        XCTAssertEqual(exhausted, .abandoned)
+        XCTAssertEqual(attempts, 2)
     }
 }

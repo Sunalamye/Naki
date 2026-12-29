@@ -9,7 +9,7 @@ import SwiftUI
 
 // MARK: - 插件頁面（獨立）
 
-/// 插件的獨立頁面：上半是插件清單（帶**熱插拔**開關，即時生效免 reload），
+/// 插件的獨立頁面：上半是插件清單（一般插件可熱插拔，頁面守衛插件需重載），
 /// 下半是即時的 `[Plugin]` log——啟用的插件經 `ctx.log` 送出的每一行都會出現在這。
 ///
 /// log 即時性：`naki.logManager` 是 `@Observable`，body 直接讀它的 `entries`
@@ -121,16 +121,19 @@ struct PluginsPageView: View {
         withAnimation(PanelLayout.animation(PanelLayout.valueChange, reduceMotion: reduceMotion)) {
             naki.actions.removePlugin(id)
         }
-        if selectedPluginId == id { selectedPluginId = nil }
+        if selectedPluginId == id, !naki.pluginDescriptors.contains(where: { $0.id == id }) {
+            selectedPluginId = nil
+        }
     }
 
     /// 分頁主體：macOS 用雙欄管理；iOS 改成單欄，避免橫向 iPhone 把 split view 收成空白。
     /// 移除確認面在這裡逾時退回、換插件或換分頁即收起；離開頁面時 @State 隨 sheet 消失。
     private var tabBody: some View {
         Group { tabContent }
-            .task(id: removal) {
-                guard let id = removal.pending else { return }
+            .task(id: removal) { [request = removal] in
+                guard let id = request.pending else { return }
                 do { try await Task.sleep(for: RemovalConfirm.timeout) } catch { return }
+                guard !Task.isCancelled, removal == request else { return }
                 removal.expire(id)
             }
             .onChange(of: selectedPluginId) { _, id in removal.switchTarget(id) }
@@ -264,6 +267,13 @@ struct PluginsPageView: View {
     }
 #endif
 
+    /// 設定的開關與本頁實例分開。新版移除守衛後，舊頁面的守衛仍可能生效。
+    static func reloadHint(for plugin: PluginDescriptor) -> LocalizedStringKey {
+        plugin.requiresPageReload
+            ? "此插件的啟用、更新和設定變更會在下次重新載入遊戲頁面時生效。停用立即生效，送出守衛會保留到重載。"
+            : "一般插件可立即套用變更。若此頁仍有舊版插件的送出守衛，請重新載入遊戲頁面。"
+    }
+
     private func status(_ d: PluginDescriptor) -> (symbol: String, color: Color, label: LocalizedStringKey) {
         if !d.isValid { return ("exclamationmark.triangle.fill", PanelLayout.danger, "無效插件") }
         return naki.settings.enabledPluginIds.contains(d.id)
@@ -356,6 +366,10 @@ struct PluginsPageView: View {
                     removeControl(d.id)
                 }
 
+                Text(Self.reloadHint(for: d))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 if let schema = m.settings, let page = d.settingsPageURL {
                     Divider()
                     Text("設定").font(.headline)
@@ -375,10 +389,6 @@ struct PluginsPageView: View {
                         if let field = schema[key] {
                             pluginSettingControl(pluginId: d.id, key: key, field: field)
                         }
-                    }
-                    if !naki.settings.enabledPluginIds.contains(d.id) {
-                        Text("啟用後改設定即時套用（熱重載）。")
-                            .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
 
@@ -442,7 +452,7 @@ struct PluginsPageView: View {
 
                 if !pendingUpdates.isEmpty {
                     Divider()
-                    Text("有 \(pendingUpdates.count) 個插件可更新——確認後才會安裝並熱重載：")
+                    Text("有 \(pendingUpdates.count) 個插件可更新，請確認要安裝的版本。")
                         .font(.caption).bold()
                     ForEach(pendingUpdates) { u in
                         VStack(alignment: .leading, spacing: PanelLayout.Spacing.s2) {
@@ -545,7 +555,7 @@ struct PluginsPageView: View {
         importPreview = []
         selectedImports = []
         importURL = ""
-        importMessage = L10n.text("已引入 \(chosen.count - failures.count)/\(chosen.count) 個插件。在上面清單啟用（熱插拔，免重載）。")
+        importMessage = L10n.text("已引入 \(chosen.count - failures.count)/\(chosen.count) 個插件。可在清單中啟用。")
         importError = failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
 
@@ -557,12 +567,12 @@ struct PluginsPageView: View {
         if pendingUpdates.isEmpty { importMessage = L10n.text("檢查了 \(naki.pluginDescriptors.count) 個，沒有更新。") }
     }
 
-    /// 第二段：使用者確認後才安裝（已啟用的會熱重載）。
+    /// 第二段：使用者確認後才安裝。
     private func confirmUpdates() {
         let updates = pendingUpdates
         let failures = naki.actions.installPlugins(updates.map(\.fresh))
         pendingUpdates = []
-        importMessage = L10n.text("更新了 \(updates.count - failures.count)/\(updates.count) 個插件（已啟用的會熱重載）。")
+        importMessage = L10n.text("更新了 \(updates.count - failures.count)/\(updates.count) 個插件。")
         importError = failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
 
@@ -614,7 +624,7 @@ struct PluginsPageView: View {
     }
 
     /// 單一設定欄位的控制項（string→TextField、number→TextField、boolean→Toggle）。
-    /// 改值 → 存 SettingsStore → 重新啟用該插件（熱重載，帶新設定值）。
+    /// 改值後存入 SettingsStore，依插件生命週期套用。
     @ViewBuilder
     private func pluginSettingControl(pluginId: String, key: String, field: PluginSettingField) -> some View {
         let label = field.description ?? key
@@ -676,7 +686,7 @@ struct PluginsPageView: View {
             VStack(alignment: .leading, spacing: PanelLayout.Spacing.s10) {
                 Button("檢查 / 刷新狀態") { runDiagnostics(reinject: false) }
                     .disabled(checkingDiagnostics)
-                Button("重新注入已啟用插件並檢查") { runDiagnostics(reinject: true) }
+                Button("重新注入支援熱重載的插件並檢查") { runDiagnostics(reinject: true) }
                     .disabled(checkingDiagnostics)
                 Text("設定中的啟用數：\(naki.settings.enabledPluginIds.count)。下方 registered 是目前頁面實際註冊結果。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -774,7 +784,8 @@ private struct PluginStringSettingField: View {
 /// 移除確認面只屬於一個插件 id；出現後 `guardInterval` 內的確認不算數（防雙擊）。
 nonisolated struct RemovalConfirm: Equatable {
     static let guardInterval: TimeInterval = 0.28
-    static let timeout: Duration = .seconds(4)
+    private static let timeoutSeconds: TimeInterval = 4
+    static let timeout: Duration = .seconds(timeoutSeconds)
 
     private(set) var pending: String?
     private var armedAt: Date?
@@ -786,7 +797,14 @@ nonisolated struct RemovalConfirm: Equatable {
 
     /// 回 true 才可刪，同時收起確認面。
     mutating func confirm(_ id: String, now: Date) -> Bool {
-        guard pending == id, let armedAt, now.timeIntervalSince(armedAt) >= Self.guardInterval else { return false }
+        guard pending == id, let armedAt else { return false }
+        let elapsed = now.timeIntervalSince(armedAt)
+        // 背景暫停或主執行緒忙碌時，逾時計時器可能尚未執行。
+        guard elapsed >= 0, elapsed < Self.timeoutSeconds else {
+            cancel()
+            return false
+        }
+        guard elapsed >= Self.guardInterval else { return false }
         cancel()
         return true
     }

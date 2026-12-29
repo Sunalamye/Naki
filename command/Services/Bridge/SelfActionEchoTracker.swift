@@ -6,58 +6,111 @@
 //
 //  前兩層都會騙人——2026-08-06 東家開局第一打，`sendRaw` 成功、RESPONSE 也無 error，
 //  伺服器卻整整 16 秒沒動作（同局其他 59 次送出的回音都在 1 秒內）。唯一可信的事實是
-//  伺服器把我方動作廣播回來。這裡只記「我方權威動作發生過幾次」，等多久、沒等到怎麼辦
+//  伺服器把我方動作廣播回來。依送出前的位置核對本次動作與牌，等多久、沒等到怎麼辦
 //  在 `AutoPlayActionExecutor`。
 //
 
 import Foundation
 
-/// 回音的觀測面。抽成協定是為了讓單測能精確擺出「回音來了／沒來」。
+/// 同一手動作必須對得上種類、已知牌張和副露組合，包含赤五。
+struct SelfActionEcho {
+    let kind: LiqiOperationType
+    let tile: String?
+    let consumed: [String]
+
+    init(_ kind: LiqiOperationType, tile: String? = nil, consumed: [String] = []) {
+        self.kind = kind
+        self.tile = tile
+        self.consumed = consumed.sorted()
+    }
+
+    func matches(_ actual: SelfActionEcho) -> Bool {
+        guard kind == actual.kind, tile == nil || tile == actual.tile else { return false }
+        if kind == .ankan, consumed.count == 1 {
+            let base = consumed[0].replacingOccurrences(of: "r", with: "")
+            return actual.consumed.count == 4 && actual.consumed.allSatisfy {
+                $0.replacingOccurrences(of: "r", with: "") == base
+            }
+        }
+        return consumed.isEmpty || consumed == actual.consumed
+    }
+}
+
 @MainActor
 protocol SelfActionEchoObserving {
     var count: UInt64 { get }
-    /// 等計數超過 `baseline`；逾時回 false。`timeoutMs == 0` 視為停用（直接回 true）。
-    func waitForEcho(after baseline: UInt64, timeoutMs: Int) async -> Bool
+    func waitForEcho(_ expected: SelfActionEcho, after baseline: UInt64, timeoutMs: Int) async -> Bool
 }
 
 @MainActor
 final class SelfActionEchoTracker: SelfActionEchoObserving {
-
     static let shared = SelfActionEchoTracker()
-
-    /// 我方權威動作累計次數。單調遞增，送出前取一次當 baseline 即可，不需要重置。
     private(set) var count: UInt64 = 0
+    // RESPONSE 之前可能已有數筆廣播。只認送出後第一個自家動作，不能跨巡認下一手。
+    private var recent: [SelfActionEcho] = []
 
-    private let pollIntervalMs = 40
-
-    init() {}
-
-    /// `@MainActor` class 在 NakiTests host 釋放會 SIGABRT（見 CLAUDE.md「專案結構的坑」）
     nonisolated deinit {}
 
-    func record() { count &+= 1 }
-
-    func waitForEcho(after baseline: UInt64, timeoutMs: Int) async -> Bool {
-        guard timeoutMs > 0 else { return true }
-        var waited = 0
-        while waited < timeoutMs, count <= baseline {
-            try? await Task.sleep(nanoseconds: UInt64(pollIntervalMs) * 1_000_000)
-            waited += pollIntervalMs
-        }
-        return count > baseline
+    func invalidate() {
+        count &+= 1
+        recent.removeAll()
     }
 
-    /// 這則事件是否算「送出已定案」。
-    ///
-    /// 兩種都算：我方動作被廣播回來，或本局已結束——後者是 `ActionHule` 的唯一形式
-    /// （bridge 把它轉成不帶 actor 的 `end_kyoku`），而局已結束時重送必然是錯的，
-    /// 不論那手是誰和的。`tsumo` 不算：那是伺服器發牌，不是對我方送出的回應。
+    func record(_ event: [String: Any], action: String, data: [String: Any], seat: Int) {
+        guard let type = event["type"] as? String, Self.isEcho(type: type, actor: event["actor"] as? Int, seat: seat)
+        else { return }
+        let tile = event["pai"] as? String
+        let consumed = event["consumed"] as? [String] ?? []
+        let echo: SelfActionEcho
+        switch type {
+        case "reach":
+            // 宣告與打牌是同一個 ActionDiscardTile，以同包的 dahai 核對宣言牌。
+            return
+        case "dahai":
+            let reach = data["isLiqi"] as? Bool == true || data["isWliqi"] as? Bool == true
+            echo = SelfActionEcho(reach ? .riichi : .discard, tile: tile)
+        case "chi": echo = SelfActionEcho(.chi, tile: tile, consumed: consumed)
+        case "pon": echo = SelfActionEcho(.pon, tile: tile, consumed: consumed)
+        case "ankan": echo = SelfActionEcho(.ankan, consumed: consumed)
+        case "kakan": echo = SelfActionEcho(.kakan, tile: tile, consumed: consumed)
+        case "daiminkan": echo = SelfActionEcho(.minkan, tile: tile, consumed: consumed)
+        case "nukidora", "kita": echo = SelfActionEcho(.babei)
+        case "end_kyoku":
+            let winners = data["hules"] as? [[String: Any]] ?? []
+            if action == "ActionHule", let win = winners.first(where: { $0["seat"] as? Int == seat }) {
+                echo = SelfActionEcho(win["zimo"] as? Bool == true ? .tsumo : .ron)
+            } else if action == "ActionLiuJu", data["seat"] as? Int == seat {
+                echo = SelfActionEcho(.kyushu)
+            } else {
+                // 別家和牌、荒牌或未提供可確認的和牌者不能當成本人的成功回音。
+                echo = SelfActionEcho(.none)
+            }
+        default: return
+        }
+        count &+= 1
+        recent.append(echo)
+        if recent.count > 16 { recent.removeFirst() }
+    }
+
+    func waitForEcho(_ expected: SelfActionEcho, after baseline: UInt64, timeoutMs: Int) async -> Bool {
+        guard timeoutMs > 0 else { return true }
+        let clock = ContinuousClock()
+        let until = clock.now.advanced(by: .milliseconds(timeoutMs))
+        while count == baseline, clock.now < until {
+            do { try await clock.sleep(until: min(until, clock.now.advanced(by: .milliseconds(40)))) }
+            catch { return false }
+        }
+        let distance = count &- baseline
+        guard !Task.isCancelled, distance > 0, distance <= UInt64(recent.count) else { return false }
+        return expected.matches(recent[recent.count - Int(distance)])
+    }
+
     static func isEcho(type: String, actor: Int?, seat: Int) -> Bool {
         type == "end_kyoku" || (selfActionTypes.contains(type) && actor == seat)
     }
 
     private static let selfActionTypes: Set<String> = [
         "dahai", "reach", "chi", "pon", "daiminkan", "ankan", "kakan",
-        "hora", "nukidora", "kita",
+        "nukidora", "kita",
     ]
 }

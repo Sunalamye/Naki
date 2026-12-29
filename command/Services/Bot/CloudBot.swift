@@ -19,7 +19,7 @@
 //    不開斷路器——rate limit 的伺服器是可達的（Akagi #227）
 //  - 強制手（完整合法集單元素，最常見＝立直後摸切）本地回答、不打 API、
 //    不動斷路器——伺服器只可能回同一手（Akagi #227/#228）
-//  - null reaction＝事件流不同步：打本地決策並 warn，絕不默默 pass 掉真回合
+//  - reaction 明確為 null：可取消且首選為 none 才算過，其餘警告並退回本地
 //  - 重連重放歷史事件期間抑制雲端呼叫（`suppressCloud(forNextEvents:)`）——
 //    歷史決策早就做完了，重放時打 API 是純浪費（N 個決策 × 3s 逾時預算＋額度）。
 //    syncGame 重放走 live 路徑，靠 `serverAuthorization` 擋掉授權已被取代的過期決策點
@@ -48,8 +48,11 @@ final class CloudBot: MahjongBot {
     ///
     /// 兩個用途：三麻本地引擎退回雲端-only 時的決策點守門（授權已被消化，autopass 競態，不再問雲端）；
     /// 以及 syncGame 重放歷史事件時，過期決策點（授權早被後續動作取代）不重問伺服器。
-    /// 預設 `{ _ in true }`＝不過濾（測試／Replay 用不到）。
+    /// 沒有序號的離線事件只餵本地引擎。即時路徑必須由控制器確認自家座位及有效序號。
     private let serverAuthorization: (UInt64) -> Bool
+    private let canDecline: () -> Bool
+    private var generation: UInt64 = 0
+    private var seenNotices = Set<String>()
 
     /// 供測試注入 `URLProtocol` stub；正式路徑 ephemeral（牌局資料不落磁碟 cache）
     private let clientConfiguration: URLSessionConfiguration
@@ -68,31 +71,30 @@ final class CloudBot: MahjongBot {
 
     /// 指數退避斷路器（5s→120s）
     private var breaker = CloudBreaker()
+    private let now: () -> Date
 
     /// 還剩幾個「重放中」的歷史事件要跳過雲端呼叫
     private var suppressRemaining = 0
 
-    /// 雲端-only 模式（本地引擎建構失敗的三麻退路）：已問過雲端的 oplist sequence（每批授權恰問一次，
-    /// 避免同一授權 pending 期間每個事件都觸發一次 API）
+    /// 同一批授權只問一次，重放事件不消耗序號。
     private var lastConsultedOplistSequence: UInt64?
-
-    /// 不會是自家決策點的事件型別：它們可能與決策事件共用同一批 oplist seq
-    private static let nonDecisionTypes: Set<String> = [
-        "start_game", "start_kyoku", "reach", "reach_accepted", "dora", "end_kyoku", "end_game",
-    ]
 
     /// 雲端啟用期間連續以非雲端來源結束的決策數（fallback 可視化）
     private(set) var fallbackStreak = 0
 
     init(local: (any MahjongBot)?, playerId: UInt8, is3P: Bool,
          configProvider: @escaping () -> CloudInferenceConfig?,
-         serverAuthorization: @escaping (UInt64) -> Bool = { _ in true },
-         clientConfiguration: URLSessionConfiguration = .ephemeral) {
+         serverAuthorization: @escaping (UInt64) -> Bool,
+         canDecline: @escaping () -> Bool = { false },
+         clientConfiguration: URLSessionConfiguration = .ephemeral,
+         now: @escaping () -> Date = Date.init) {
+        self.now = now
         self.local = local
         self.playerId = playerId
         self.is3P = is3P
         self.configProvider = configProvider
         self.serverAuthorization = serverAuthorization
+        self.canDecline = canDecline
         self.clientConfiguration = clientConfiguration
     }
 
@@ -116,7 +118,7 @@ final class CloudBot: MahjongBot {
 
     /// 雲端已設定但斷路器不健康或退避中——決策正在 rollback
     var cloudDegraded: Bool {
-        client != nil && (!breaker.healthy || !breaker.allows(now: Date()))
+        client != nil && (!breaker.healthy || !breaker.allows(now: now()))
     }
 
     var cloudFallbackStreak: Int { fallbackStreak }
@@ -130,6 +132,8 @@ final class CloudBot: MahjongBot {
     }
 
     func reset() {
+        generation &+= 1
+        seenNotices.removeAll()
         kyokuStream.reset()
         suppressRemaining = 0
         lastConsultedOplistSequence = nil
@@ -140,110 +144,103 @@ final class CloudBot: MahjongBot {
     // MARK: - React
 
     func react(events: [[String: Any]]) async throws -> BotReaction? {
-        // 視窗累積在本地推論之前：塑形延後到上傳時
+        guard let last = events.last else { return nil }
+        generation &+= 1
+        let epoch = generation
+        // 依接收的筆數扣除。即使本地引擎拋錯，下一個即時事件也不會被當成歷史。
+        let replay = suppressRemaining >= events.count
+        suppressRemaining = max(0, suppressRemaining - events.count)
         for event in events {
+            if event["type"] as? String == "start_game" {
+                seenNotices.removeAll()
+                lastConsultedOplistSequence = nil
+                fallbackStreak = 0
+            }
             kyokuStream.accumulate(event)
         }
-
-        // 本地引擎照餵（nil＝三麻本地引擎建構失敗的雲端-only 退路，見 `local` 註解）
         let localReaction = try await local?.react(events: events)
-
-        // 重放抑制：照餵本地（重建狀態），跳過雲端
-        if suppressRemaining > 0 {
-            suppressRemaining = max(0, suppressRemaining - events.count)
-            return localReaction
+        guard generation == epoch else { return nil }
+        guard MahjongDecisionPoint.isDecision(last, seat: Int(playerId)) else { return nil }
+        guard !replay, !Task.isCancelled else { return localReaction }
+        if local != nil {
+            guard let localReaction, !localReaction.recommendations.isEmpty else { return nil }
+            if localReaction.forced { return localReaction }
         }
+        guard let sequence = last[MJAIEventKey.oplistSequence] as? UInt64,
+              serverAuthorization(sequence) else { return localReaction }
+        if sequence == lastConsultedOplistSequence { return nil }
+        reconcileSession()
+        guard let client, let cfg = appliedConfig, kyokuStream.hasUploadableWindow else { return localReaction }
+        lastConsultedOplistSequence = sequence
 
-        // 同一批事件共用同一個 seq（`[start_kyoku, tsumo]`、`[reach_accepted, tsumo]`），
-        // 非決策型別不消耗 seq，留給同批真正的決策事件。
-        let seq = events.filter { !Self.nonDecisionTypes.contains($0["type"] as? String ?? "") }
-            .compactMap { $0[MJAIEventKey.oplistSequence] as? UInt64 }.last
-
-        guard local != nil else {
-            // ── 雲端-only（三麻退路）：決策點由伺服器授權驅動 ──
-            // 事件帶 oplistSequence ＝ 這個事件伴隨一批新授權抵達；
-            // 每批恰問一次（同授權 pending 期間的後續事件不重複觸發）。
-            guard let seq,
-                  seq != lastConsultedOplistSequence,
-                  serverAuthorization(seq) else {
-                return nil
-            }
-            lastConsultedOplistSequence = seq
-            // 雲端失敗／null reaction：這一手誠實地沒有推薦——沒有本地的
-            // 無效輸出頂上（三麻閘門本來也不會送非雲端決策），畫面保持現狀
-            if let cloud = await cloudOverride() {
-                fallbackStreak = 0
-                return cloud
-            }
-            if !Task.isCancelled { fallbackStreak += 1 }
-            return nil
+        // 確認授權也涵蓋等待 HTTP、立直第二段與限流重試的時間。
+        func current() -> Bool {
+            !Task.isCancelled && self.generation == epoch && self.serverAuthorization(sequence)
+                && self.configProvider() == cfg
         }
-
-        // ── 本地閘門（四麻 BundledCoreMLBot 或三麻 AkagiSanmaBot）——不是決策點連 API 都不打 ──
-        guard let localReaction else { return nil }
-
-        // 強制手：答案完全確定，伺服器只可能回同一手。本地回答、不花額度；
-        // 斷路器與 fallbackStreak 都不動——這不是 fallback（Akagi #227/#228）
-        if localReaction.forced { return localReaction }
-
-        // 授權已被取代＝syncGame 重放的歷史決策，不重問伺服器（沒有 seq 的事件無從判斷，照問）
-        if let seq, !serverAuthorization(seq) { return localReaction }
-
-        if let cloud = await cloudOverride() {
+        let passAllowed = canDecline()
+        let cloud = await cloudOverride(client: client, cfg: cfg, passAllowed: passAllowed, current: current)
+        guard current() else { return generation == epoch ? localReaction : nil }
+        if let cloud {
             fallbackStreak = 0
             return cloud
         }
-        // 雲端有設定卻沒能服務這一手（失敗/退避/null）＝ rollback 中；
-        // 未設定（client nil）與取消（不是雲端沒服務）不算 fallback
-        if client != nil, !Task.isCancelled { fallbackStreak += 1 }
+        fallbackStreak += 1
         return localReaction
     }
 
-    // MARK: - 雲端代理
+    private func publish(_ notice: CloudServerNotice?) {
+        guard let notice, seenNotices.count < 64, seenNotices.insert(notice.code).inserted else { return }
+        eventLog("[Cloud] 伺服器通知 \(notice.level) \(notice.code)")
+    }
 
-    /// 決策點的雲端代理。成功回覆蓋用的 `BotReaction`；任何失敗回 nil
-    /// （呼叫端沿用本地決策——對局永不停擺）。
-    private func cloudOverride() async -> BotReaction? {
-        reconcileSession()
-        guard let client, let cfg = appliedConfig else { return nil }
-        guard breaker.allows(now: Date()) else { return nil }
-        // 局中途才啟動（視窗缺 start_game/start_kyoku）寧可不上傳殘缺流
-        guard kyokuStream.hasUploadableWindow else { return nil }
+    /// 僅列事件類型與數量，排除伺服器回顯、原始封包、座位、牌、名字與帳戶資料。
+    static func eventSummary(_ events: [[String: Any]]) -> String {
+        let known: Set<String> = ["start_game", "start_kyoku", "tsumo", "dahai", "chi", "pon", "ankan",
+                                  "daiminkan", "kakan", "kita", "nukidora", "dora", "reach", "reach_accepted",
+                                  "hora", "ryukyoku", "end_kyoku", "end_game"]
+        let tail = events.suffix(12).map { event -> String in
+            guard let type = event["type"] as? String, known.contains(type) else { return "?" }
+            return type
+        }
+        return "events=\(events.count) tail=\(tail.joined(separator: " "))"
+    }
 
+    private func fail(_ error: Error, events: [[String: Any]]) {
+        let delay = breaker.recordFailure(now: now())
+        let reason: String
+        if case let CloudAPIError.http(code, _, _, _) = error {
+            reason = "HTTP \(code)" + (code == 422 ? " " + Self.eventSummary(events) : "")
+        } else {
+            reason = "傳輸或回應格式錯誤"
+        }
+        recordHealth(ok: false)
+        eventLog("[Bot] 雲端推論失敗 \(reason)，\(Int(delay))s 內不再嘗試")
+    }
+
+    private func cloudOverride(client: AkagiApiClient, cfg: CloudInferenceConfig,
+                               passAllowed: Bool, current: () -> Bool) async -> BotReaction? {
+        guard current(), breaker.allows(now: now()) else { return nil }
         let events = kyokuStream.apiEvents(is3P: is3P)
         let model = cfg.model(is3P: is3P)
-
         let response: CloudReactResponse
         do {
             response = try await client.react(model: model.isEmpty ? nil : model,
                                               playerId: Int(playerId), events: events)
         } catch {
-            // 取消（換局／重連）不是雲端故障。`send` 把 URLError.cancelled 壓成
-            // `.transport(String)`，錯誤型別已不可辨，只能看當前 Task。
-            if Task.isCancelled { return nil }
-            let backoff = breaker.recordFailure(now: Date())
-            recordHealth(ok: false, detail: error.localizedDescription)
-            eventLog("[Bot] ☁️ 雲端推論失敗（\(error.localizedDescription)），"
-                   + "\(local == nil ? "本手無推薦（三麻本地引擎不可用）" : "改用本地模型")，"
-                   + "\(Int(backoff))s 內不再嘗試")
+            if current() { fail(error, events: events) }
             return nil
         }
-        breaker.recordSuccess()
-        recordHealth(ok: true, detail: nil)
+        guard current() else { return nil }
+        publish(response.notice)
 
-        guard let reaction = response.reaction else {
-            // 伺服器認為無合法動作、本地卻有決策 ⇒ 事件流不同步。打本地決策，
-            // 絕不默默 pass 掉真回合。（HTTP 有來回＝伺服器可達，不算斷路器失敗。）
-            // 上傳尾巴一起落 log：真脫節時這是定位「哪種事件讓伺服器分岔」
-            // 的直接證據（2026-08-05 加，幻覺窗口已被上面過濾，剩下的 null
-            // 每一筆都值得查）。
-            let tail = events.suffix(6).map { event in
-                let type = event["type"] as? String ?? "?"
-                let actor = (event["actor"] as? Int).map { "@\($0)" } ?? ""
-                return type + actor
-            }.joined(separator: " ")
-            eventLog("[Bot] ☁️ 雲端回 null reaction 但本地有決策（事件流可能不同步），"
-                   + "改用本地；上傳尾巴: \(tail)")
+        let reaction: [String: Any]
+        if let answer = response.reaction {
+            reaction = answer
+        } else if response.nullIsRankedPass, passAllowed {
+            reaction = ["type": "none"]
+        } else {
+            eventLog("[Bot] 雲端無決策，改用本地 \(Self.eventSummary(events))")
             return nil
         }
 
@@ -252,7 +249,7 @@ final class CloudBot: MahjongBot {
         var reachDiscard: String?
         if (reaction["type"] as? String) == "reach" {
             reachDiscard = await resolveReachDiscard(client: client, model: model,
-                                                     events: events)
+                                                     events: events, current: current)
             guard reachDiscard != nil else {
                 eventLog("[Bot] ☁️ 立直第二段呼叫失敗，放棄雲端反應，改用本地決策")
                 return nil
@@ -262,11 +259,13 @@ final class CloudBot: MahjongBot {
         guard let recommendations = CloudDecisionMapper.recommendations(
             reaction: reaction, candidates: response.candidates,
             reachDiscard: reachDiscard), !recommendations.isEmpty else {
-            eventLog("[Bot] ☁️ 無法映射雲端反應"
-                   + "（type=\((reaction["type"] as? String) ?? "?")），改用本地")
+            eventLog("[Bot] ☁️ 無法映射雲端反應，改用本地")
             return nil
         }
 
+        // 立直須連同宣言牌都取得，整手可用才結束退避，避免第一段成功抹去連敗。
+        breaker.recordSuccess()
+        recordHealth(ok: true)
         let source = DecisionSource.cloud(model: response.model ?? (model.isEmpty ? "default" : model))
         eventLog("[Bot] ☁️ 雲端決策生效（\(source)）: "
                + "\(recommendations.count) items [\(recommendations.logSummary)]")
@@ -287,14 +286,18 @@ final class CloudBot: MahjongBot {
     /// 伺服器是可達的，開 5s→120s 退避會把接下來幾手一起賠進去
     ///（三麻退回雲端-only 時＝接下來幾手全部無推薦）。
     private func resolveReachDiscard(client: AkagiApiClient, model: String,
-                                     events: [[String: Any]]) async -> String? {
+                                     events: [[String: Any]], current: () -> Bool) async -> String? {
+        guard events.count < KyokuStreamAccumulator.eventLimit else { return nil }
         var followUp = events
         followUp.append(["type": "reach", "actor": Int(playerId)])
         var retriedAfterRateLimit = false
         while true {
+            guard current() else { return nil }
             do {
                 let response = try await client.react(model: model.isEmpty ? nil : model,
                                                       playerId: Int(playerId), events: followUp)
+                guard current() else { return nil }
+                publish(response.notice)
                 if let reaction = response.reaction,
                    (reaction["type"] as? String) == "dahai",
                    let pai = reaction["pai"] as? String {
@@ -303,7 +306,7 @@ final class CloudBot: MahjongBot {
                 return nil
             } catch CloudAPIError.http(429, _, let retryAfter, _) {
                 // 二連 429：這一手退回本地（D3 不變），但斷路器不開
-                guard !retriedAfterRateLimit else { return nil }
+                guard current(), !retriedAfterRateLimit else { return nil }
                 retriedAfterRateLimit = true
                 // Retry-After 解不出（缺席、HTTP-date、負數、NaN/Inf）用 0.4s；
                 // 上限 1s——決策逾時預算才 3s，等更久不如退回本地
@@ -314,7 +317,7 @@ final class CloudBot: MahjongBot {
             } catch {
                 // 宣告那次成功、跟進失敗＝伺服器不穩：開斷路器，下個決策不再付一次逾時。
                 // 取消不是雲端故障（判法同 `cloudOverride`）
-                if !Task.isCancelled { breaker.recordFailure(now: Date()) }
+                if current() { fail(error, events: followUp) }
                 return nil
             }
         }
@@ -325,10 +328,11 @@ final class CloudBot: MahjongBot {
     private func reconcileSession() {
         let current = configProvider()
         guard let cfg = current, cfg.isActive else {
-            if client != nil {
+            if client != nil || tombstone != nil {
                 client = nil
                 appliedConfig = nil
                 tombstone = nil
+                fallbackStreak = 0
                 breaker.reset()
                 eventLog("[Bot] ☁️ 雲端推論關閉，使用內建本地模型")
             }
@@ -337,6 +341,7 @@ final class CloudBot: MahjongBot {
         if cfg == appliedConfig { return }
         if cfg == tombstone { return }   // 同組壞設定只警告一次
 
+        fallbackStreak = 0
         guard let built = AkagiApiClient(baseURL: cfg.baseURL, key: cfg.apiKey,
                                          configuration: clientConfiguration) else {
             client = nil
@@ -353,19 +358,17 @@ final class CloudBot: MahjongBot {
         breaker.reset()
         let model = cfg.model(is3P: is3P)
         eventLog("[Bot] ☁️ 雲端推論\(wasOff ? "已啟用" : "設定已更新")："
-               + "伺服器 \(built.host)，模型 \(model.isEmpty ? "伺服器預設" : model)，"
-               + "key •••\(cfg.keyLast4)")
+               + "伺服器 \(built.host)，模型 \(model.isEmpty ? "伺服器預設" : model)")
     }
 
     /// 只在健康狀態**轉變**時記 log：持續掛著的伺服器不會每一手都刷一行。
-    private func recordHealth(ok: Bool, detail: String?) {
+    private func recordHealth(ok: Bool) {
         guard ok != breaker.healthy else { return }
         breaker.healthy = ok
         if ok {
             eventLog("[Bot] ☁️ 雲端推論恢復，已回到線上模型")
         } else {
-            eventLog("[Bot] ⚠️ 雲端推論不可用，退回內建本地模型"
-                   + (detail.map { "（\($0)）" } ?? ""))
+            eventLog("[Bot] ⚠️ 雲端推論不可用，退回內建本地模型")
         }
     }
 }

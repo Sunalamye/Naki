@@ -92,11 +92,25 @@ final class GameStore {
     /// 這個欄位是那件事唯一能上畫面的路。
     var autoPlayStall: AutoPlayStall?
 
-    /// 目前在遊戲畫面內標記的那一張牌。
-    ///
-    /// `.off` 模式必須是 nil——否則它會宣稱畫面上有一個其實已經被 `clear()` 掉的標記。
-    /// 唯一的寫入點是 `updateHighlight(showRecommendation:)`。
-    var highlightedTile: String?
+    /// 本次推薦發布時，頁面高亮插件交給渲染器的牌種。不含調暗的背景牌。
+    /// 多種牌一起標記時沒有唯一目標，呼叫者須讀完整清單。
+    private(set) var highlightedTiles: [String] = []
+    var highlightedTile: String? { highlightedTiles.count == 1 ? highlightedTiles.first : nil }
+    @ObservationIgnored private var highlightRevision: UInt64 = 0
+
+    /// 換局、模式改變或下一次發布，都讓舊頁面回覆失效。
+    @discardableResult
+    func invalidateHighlight() -> UInt64 {
+        highlightRevision &+= 1
+        highlightedTiles = []
+        return highlightRevision
+    }
+
+    func acceptHighlight(_ tiles: [String], revision: UInt64) {
+        guard revision == highlightRevision, autoPlayMode.showRecommendation,
+              !recommendations.isEmpty else { return }
+        highlightedTiles = tiles.filter { LiqiTile.majsoul(fromMJAI: $0) != nil }
+    }
 
     // MARK: - 模式
 
@@ -168,18 +182,15 @@ final class GameStore {
 
     /// 從 `NativeBotController` 取一份完整快照。
     ///
-    /// 正式路徑的牌局資料寫入點：這裡與 `clearAfterBotDeleted()`；另外
-    /// `NakiWebCoordinator.createBot` 建好 Bot 時先寫一次 `botStatus`，
+    /// 建立 Bot 與處理事件後都走這裡，座位、三四麻與 Bot 狀態同時更新。
+    /// 刪除時由 `clearAfterBotDeleted()` 清掉暫態資料。
     /// DEBUG 的 `/debug/ui` 直接寫 `recommendations`／`botStatus`／`tehaiTiles` 當 fixture。
     ///
     /// 全部同步賦值、沒有 `DispatchQueue.main.async`：呼叫端（`@MainActor`）return 後，
     /// SwiftUI 與 `/bot/status`、`/game/state` 立刻讀得到同一組新值。改成非同步派發
     /// 會把寫入延到下一個 runloop，造成一幀不一致；回歸鎖在 `GameStoreTests`。
     ///
-    /// - Parameters:
-    ///   - controller: 推論剛跑完的 Bot 控制器
-    ///   - showRecommendation: 目前模式是否顯示推薦（`.off` 時不標記任何牌）
-    func apply(controller: NativeBotController, showRecommendation: Bool) {
+    func apply(controller: NativeBotController) {
         gameState = controller.gameState
         // `botState` 的 `isActive` 是 `bot != nil`，`canXxx` 由協定層 oplist 導出。
         // 原樣抄過來，不要在這裡覆寫 `isActive`——寫死 true 會讓 `/bot/status`
@@ -190,20 +201,7 @@ final class GameStore {
         recommendations = controller.lastRecommendations
         // provenance 由 controller 綁定（只在推薦真的刷新時更新），不是每個 event 都蓋
         recommendationsOplistSequence = controller.lastRecommendationsOplistSequence
-        updateHighlight(showRecommendation: showRecommendation)
-    }
-
-    /// 依目前模式重算「標了哪一張」。模式一改就要立刻反映，不能等下一次 Bot 回應。
-    func updateHighlight(showRecommendation: Bool) {
-        guard showRecommendation, let top = recommendations.first,
-              top.actionType.marksTileOnBoard else {
-            // 首選是和了／過／拔北／九種九牌時，畫面上沒有對應的牌可標。
-            // 這裡若仍記一個 `"hora"`／`"none"`，就是宣稱畫面上有一個其實不存在的
-            // 標記——`.off` 那條早就補了，動作類型這條沒有。
-            highlightedTile = nil
-            return
-        }
-        highlightedTile = top.displayTile
+        invalidateHighlight()
     }
 
     /// Bot 被刪除（對局開始前重建、對局結束、重連、換頁）時清掉屬於這一局的資料。
@@ -219,7 +217,7 @@ final class GameStore {
         recommendationsOplistSequence = nil
         tehaiTiles = []
         tsumoTile = nil
-        highlightedTile = nil
+        invalidateHighlight()
         autoPlayStall = nil
         botFailure = nil
     }

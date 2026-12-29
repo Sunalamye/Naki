@@ -64,6 +64,7 @@ enum AutoPlayActionExecutor {
 
         // ① 把動作組成 request spec（組不出來一律 return nil，不消化 oplist）
         let spec: LiqiRequestSpec
+        let expected: SelfActionEcho?
 
         switch action {
         case .discard:
@@ -73,6 +74,7 @@ enum AutoPlayActionExecutor {
             }
             let moqie = (tsumoTile == tile)
             log("執行: 打牌 \(tile) → \(majsoulTile) (moqie=\(moqie))")
+            expected = SelfActionEcho(.discard, tile: tile)
             spec = LiqiRequestBuilder.discard(tile: majsoulTile, moqie: moqie)
 
         case .riichi:
@@ -96,42 +98,42 @@ enum AutoPlayActionExecutor {
             }
             let moqie = (tsumoTile == discardRec.displayTile)
             log("執行: 立直 + 捨 \(discardRec.displayTile) → \(majsoulTile)")
+            expected = SelfActionEcho(.riichi, tile: discardRec.displayTile)
             spec = LiqiRequestBuilder.riichi(tile: majsoulTile, moqie: moqie)
 
-        case .chi:
-            let recommended = recommendations.first(where: { $0.actionType == .chi })?.chiVariant
-            if recommended == nil { log("⚠️ 吃: 推薦沒有吃的變體，以 chi_0 對照") }
-            let variant = recommended ?? 0
-            let resolved = snapshot?.chiCombinationIndex(variant: variant)
-            let combination = snapshot?.operation(of: .chi)?.combination ?? []
-            let combos = combination.isEmpty ? "-" : combination.joined(separator: ", ")
-            // 對照不到時只有唯一候選才能猜（猜 0 必然是那一組）；多組猜錯會吃錯牌
-            if resolved == nil, combination.count != 1 {
-                event("❌ 吃: 無法對照 mortal=chi_\(variant) 到 [\(combos)]，未送出，保留 oplist")
+        case .chi, .pon, .kan:
+            let row = recommendations.first(where: { $0.actionType == action })
+                ?? Recommendation(tile: tile, probability: 0, actionType: action)
+            if action == .chi, row.chiVariant == nil, row.consumed == nil {
+                log("⚠️ 吃: 推薦沒有吃的變體，只允許唯一組合")
+            }
+            guard let choice = snapshot?.meldChoice(for: row) else {
+                let combos = snapshot?.operations.flatMap(\.combination) ?? []
+                event("❌ 副露無法唯一對照 [\(combos.isEmpty ? "-" : combos.joined(separator: ", "))]，未送出，保留 oplist")
                 return nil
             }
-            let index = UInt32(resolved ?? 0)
-            log("執行: 吃 mortal=chi_\(variant) → index=\(index) [\(combos)]"
-                + (resolved == nil ? " ⚠️ 無法對照組合, 退回 0" : ""))
-            spec = LiqiRequestBuilder.chi(index: index)
-
-        case .pon:
-            log("執行: 碰...")
-            spec = LiqiRequestBuilder.pon()
-
-        case .kan:
-            let kanType: LiqiOperationType
-            if let wanted = recommendations.first(where: { $0.actionType == .kan })?.kanKind {
-                guard snapshot?.contains(wanted) == true else {
-                    event("❌ 槓: 推薦的槓種 type=\(wanted.rawValue) 不在伺服器授權內 \(snapshot?.rawTypes ?? [])，未送出，保留 oplist")
-                    return nil
-                }
-                kanType = wanted
-            } else {
-                kanType = snapshot?.defaultKanType ?? .ankan
+            if choice.fallback { log("⚠️ 吃: 無法對照組合，採用唯一授權") }
+            let called = snapshot?.contextTile.flatMap(LiqiTile.mjai(fromMajsoul:))
+            switch choice.type {
+            case .kakan:
+                expected = SelfActionEcho(.kakan, tile: row.meldTile ?? choice.tiles.first, consumed: row.consumed ?? [])
+            case .ankan:
+                expected = SelfActionEcho(.ankan, consumed: choice.tiles)
+            default:
+                var consumed = choice.tiles
+                if choice.type == .minkan, consumed.count == 4, let called,
+                   let calledIndex = consumed.firstIndex(of: called) { consumed.remove(at: calledIndex) }
+                expected = SelfActionEcho(choice.type, tile: row.meldTile ?? called, consumed: consumed)
             }
-            log("執行: 槓 (type=\(kanType.rawValue))")
-            spec = LiqiRequestBuilder.kan(type: kanType)
+            let index = UInt32(choice.index)
+            log("執行: \(choice.type) index=\(index)")
+            switch choice.type {
+            case .chi: spec = LiqiRequestBuilder.chi(index: index)
+            case .pon: spec = LiqiRequestBuilder.pon(index: index)
+            case .ankan, .kakan, .minkan:
+                spec = LiqiRequestBuilder.kan(type: choice.type, index: index)
+            default: return nil
+            }
 
         case .hora:
             guard let hora = snapshot?.horaOperation, let horaSpec = snapshot?.horaRequest() else {
@@ -139,11 +141,13 @@ enum AutoPlayActionExecutor {
                 return nil
             }
             log("執行: 和牌 (type=\(hora.rawValue))")
+            expected = SelfActionEcho(hora)
             spec = horaSpec
 
         case .none:
             let channel = snapshot?.passChannel ?? .chiPengGang
             log("執行: 過 (\(channel.method))")
+            expected = nil
             spec = LiqiRequestBuilder.cancel(channel: channel)
 
         case .kita:
@@ -151,12 +155,14 @@ enum AutoPlayActionExecutor {
             // 只有三麻引擎的推薦會走到這裡（gate/resolver 已確認 oplist 有 babei）。
             let moqie = (tsumoTile == "N")
             log("執行: 拔北 (moqie=\(moqie))")
+            expected = SelfActionEcho(.babei)
             spec = LiqiRequestBuilder.babei(moqie: moqie)
 
         case .ryukyoku:
             // 九種九牌：ReqSelfOperation type=10（kyushu）。
             // resolver 已確認 oplist 有 kyushu；推薦可能來自四麻 Mortal（index 44）、雲端或三麻引擎。
             log("執行: 九種九牌")
+            expected = SelfActionEcho(.kyushu)
             spec = LiqiRequestBuilder.kyushu()
 
         case .unknown:
@@ -165,15 +171,15 @@ enum AutoPlayActionExecutor {
         }
 
         // ② 送出，並依 awaitResponseMs / echoTimeoutMs 決定驗到第幾層
-        let result = await sendAndVerify(action: action, spec: spec,
+        let attempt = snapshot.flatMap { store.beginAttempt($0.sequence) }
+        guard snapshot == nil || attempt != nil else { return nil }
+        let result = await sendAndVerify(action: action, spec: spec, expected: expected,
                                          sender: sender, awaitResponseMs: awaitResponseMs,
                                          echoTimeoutMs: echoTimeoutMs, echo: echo, event: event)
 
         // ③ 只有**確認**才消化 oplist；失敗／拒絕／逾時都保留給重試框架
         //    （重試迴圈開頭的 isStillValid 會在 oplist 換批時停手，所以逾時重試不會雙送）。
-        if result.success, let sequence = snapshot?.sequence {
-            store.markHandled(sequence)
-        }
+        if let attempt { store.finishAttempt(attempt, accepted: result.success) }
         return result
     }
 
@@ -189,6 +195,7 @@ enum AutoPlayActionExecutor {
     static func sendAndVerify(
         action: Recommendation.ActionType,
         spec: LiqiRequestSpec,
+        expected: SelfActionEcho?,
         sender: LiqiActionSender,
         awaitResponseMs: Int,
         echoTimeoutMs: Int,
@@ -230,8 +237,8 @@ enum AutoPlayActionExecutor {
             // 拔北首送 0.98 秒後才見回音時，700ms 窗已重送第二次（2026-10-09 房 13364）；
             // 手裡有兩張北時多送一次可能多拔一張。
             let echoWindow = action == .kita ? max(echoTimeoutMs, kitaEchoTimeoutMs) : echoTimeoutMs
-            if let echo, echoTimeoutMs > 0, action != .none,
-               await !echo.waitForEcho(after: echoBaseline, timeoutMs: echoWindow) {
+            if let echo, let expected, echoTimeoutMs > 0,
+               await !echo.waitForEcho(expected, after: echoBaseline, timeoutMs: echoWindow) {
                 event("⚠️ \(action.rawValue) 已受理但 \(echoWindow)ms 內沒有權威回音（疑似丟單）→ 保留 oplist 重送")
                 return LiqiSendResult(method: raw.method, msgId: raw.msgId, byteCount: raw.byteCount,
                                       success: false, detail: "no_echo")

@@ -43,6 +43,21 @@ final class SettingsStoreInjectionTests: XCTestCase {
         SettingsStore.cloudModel4PKey, SettingsStore.cloudModel3PKey,
     ]
 
+    func testCloudProbeTracksConnectionChangesWithoutRewritingModelSelection() {
+        let store = SettingsStore(defaults: defaults)
+        let revision = store.cloudProbeRevision
+        store.cloudModel3P = "mine"
+        store.cloudModel4P = "another"
+        XCTAssertEqual(store.cloudProbeRevision, revision)
+        store.cloudServerURL = "https://mock.invalid/"
+        store.cloudServerURL = "https://mock.invalid/"
+        XCTAssertEqual(store.cloudProbeRevision, revision + 1)
+        store.cloudInferenceEnabled.toggle()
+        XCTAssertEqual(store.cloudProbeRevision, revision + 2)
+        XCTAssertEqual(defaults.string(forKey: SettingsStore.cloudModel3PKey), "mine")
+        XCTAssertEqual(defaults.string(forKey: SettingsStore.cloudModel4PKey), "another")
+    }
+
     private func standardSnapshot() -> [String] {
         Self.allKeys.map { String(describing: SettingsStore.standard.object(forKey: $0)) }
     }

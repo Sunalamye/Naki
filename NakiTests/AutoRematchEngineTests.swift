@@ -119,6 +119,21 @@ final class AutoRematchEngineTests: XCTestCase {
         XCTAssertFalse(sent)
     }
 
+    @MainActor
+    func testRoomSelectionChangedWhileAwaitingLobbyDoesNotQueueOldRoom() async {
+        var east = true
+        var sent = false
+        let engine = AutoRematchEngine(context: { .init(mode: .fullAuto, prefersEast: east) },
+                                       observations: { [Self.obs("1:2", is3P: false)] },
+                                       accountLevel: { _ in 10201 },
+                                       startMatch: { _, _ in sent = true; return true },
+                                       lobbyProbe: { east = false; return true },
+                                       log: { _ in })
+        let result = await engine.run(skipSettle: true)
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertFalse(sent)
+    }
+
     /// 等待期間使用者切走模式 → 不排隊。
     ///
     /// 用呼叫次數而不是外部改值來模擬切走的時機：`run()` 第一行就讀一次 mode，

@@ -43,12 +43,8 @@ import Foundation
 /// 把 20–31% 的快切群整個消掉、延遲變成人類中位數的兩倍——修法就是把那條關掉。
 /// 信心低不等於人會想比較久（人也可能秒切）。
 ///
-/// ## 已知的剩餘差距
-///
-/// 抽樣值在 Naki 是 **sleep 長度**，而 Akagi 的同一個數字是「伺服器觀察到的總時間」
-/// ——它會扣掉網路與推論已經花掉的部分。Naki 是拿到推薦之後才開始睡，所以伺服器看到的
-/// 是「推論時間 + 這個值」。本地推論在 50–100ms 量級影響不大，但雲端往返（逾時設 3 秒）
-/// 會讓總時間系統性偏長。要修需要把決策起點的時間戳一路傳到這裡。
+/// 引擎會先扣掉收到操作以來的本機耗時，才把剩餘時限交給此模型。
+/// 模型無法測量伺服器到本機之間的網路時間，仍保留送出餘裕。
 nonisolated enum ActionDelayModel {
 
     // MARK: - 校準參數
@@ -147,7 +143,7 @@ nonisolated enum ActionDelayModel {
     ///   - scale: 使用者的基準秒數係數（`SettingsStore.actionDelayScale`）。
     ///     乘在**整個抽樣值**上，所以拉長的是分布本身而不是換成固定值——
     ///     防偵測的隨機性保留。`maximum` 不隨它縮放。
-    ///   - deadline: 伺服器給的總時限秒數（`timeFixed + timeAdd` 是毫秒，呼叫端先換算）；> 0 時延遲夾在
+    ///   - deadline: 本機估計的剩餘秒數（呼叫端扣除已耗時間）；> 0 時延遲夾在
     ///     `deadline - deadlineMargin` 以內（下限 0），0＝未知，只受 `maximum` 限制
     ///   - generator: 注入亂數來源以便測試；正式路徑用系統預設
     static func delay(for actionType: Recommendation.ActionType?,

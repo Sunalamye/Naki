@@ -115,3 +115,15 @@ struct BotReaction {
         self.forced = forced
     }
 }
+
+/// 手牌更新與決策分開。以批次最後一筆判斷，不能借用同批前面的操作序號。
+nonisolated enum MahjongDecisionPoint {
+    static func isDecision(_ event: [String: Any], seat: Int) -> Bool {
+        guard let actor = event["actor"] as? Int else { return false }
+        switch event["type"] as? String {
+        case "tsumo", "pon", "chi": return actor == seat
+        case "dahai", "kakan", "ankan", "nukidora", "kita": return actor != seat
+        default: return false
+        }
+    }
+}

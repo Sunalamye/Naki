@@ -644,6 +644,7 @@ class WebSocketMessageHandler: NSObject, WKScriptMessageHandler {
         // 握手失敗的 socket 從沒進過集合：集合本來就空，不是「由非空轉空」，不報
         let wasMember = connectedSockets.remove(socketId) != nil
 
+        if wasMember { ObservedMatchSids.shared.connectionClosed(socketId) }
         if wasMember, connectedSockets.isEmpty {
             onWebSocketStatusChanged?(false)
         }
@@ -651,6 +652,7 @@ class WebSocketMessageHandler: NSObject, WKScriptMessageHandler {
 
     private func handleWebSocketError(_ data: [String: Any]) {
         if let socketId = data["socketId"] as? Int {
+            ObservedMatchSids.shared.connectionClosed(socketId)
             wsLog("[WS] WebSocket error: \(socketId)")
         }
     }
@@ -663,6 +665,7 @@ class WebSocketMessageHandler: NSObject, WKScriptMessageHandler {
     /// 網路掉線長得一模一樣。
     private func handleForceReconnect(_ data: [String: Any]) {
         guard let closedCount = data["closedCount"] as? Int else { return }
+        if closedCount > 0 { ObservedMatchSids.shared.cancelAwaitingGameKind() }
 
         wsLog("[WS] Naki 主動強制重連：已關閉 \(closedCount) 條連線"
             + "（接下來的 websocket_close 是預期內的）", level: .event)

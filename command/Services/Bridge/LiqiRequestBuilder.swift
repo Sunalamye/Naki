@@ -34,6 +34,21 @@ struct LiqiRequestSpec {
     let method: String
     let fields: [LiqiField]
 
+    /// 和封包欄位取自同一組輸入，供手動動作依當批操作再核對，不必重新解碼。
+    struct GameInput {
+        let type: UInt32
+        let index: UInt32
+        let tile: String?
+        let cancel: Bool
+    }
+    let gameInput: GameInput?
+
+    init(method: String, fields: [LiqiField], gameInput: GameInput? = nil) {
+        self.method = method
+        self.fields = fields
+        self.gameInput = gameInput
+    }
+
     /// 已編碼的 payload bytes（不含 envelope）
     var payload: [UInt8] { LiqiEncoder.encodeFields(fields) }
 
@@ -103,6 +118,8 @@ nonisolated enum LiqiSideEffectMethods {
     static let matchStart = LiqiRequestBuilder.startUnifiedMatchMethod
     /// 送出方向：取消匹配（清掉等待中的對局種類）
     static let matchCancel: Set<String> = [LiqiRequestBuilder.cancelUnifiedMatchMethod, LiqiRequestBuilder.cancelMatchMethod]
+    /// 改走友人房也會終止段位場等待。
+    static let roomEntry: Set<String> = [LiqiRequestBuilder.joinRoomMethod, LiqiRequestBuilder.createRoomMethod]
     /// RESPONSE 帶 `account_id` 的登入方法（`ResLogin` 形狀）
     static let loginResponses: Set<String> = [".lq.Lobby.login", ".lq.Lobby.oauth2Login", ".lq.Lobby.emailLogin"]
     /// `ResOauth2Auth`：只有 error 與 access_token，token 不得進解析結果
@@ -117,7 +134,7 @@ nonisolated enum LiqiSideEffectMethods {
     /// Swift 會消費其內容的回應與通知
     static let consumed: Set<String> = loginResponses.union(gameSync).union(gameEnd)
         .union([matchStart, oauth2Auth, authGame, actionPrototype, gameBroadcast])
-    static let all: Set<String> = consumed.union(matchCancel)
+    static let all: Set<String> = consumed.union(matchCancel).union(roomEntry)
 }
 
 // MARK: - Request Builder
@@ -132,23 +149,23 @@ enum LiqiRequestBuilder {
     /// `.lq.FastTest.inputChiPengGang`
     static let inputChiPengGangMethod = LiqiActionChannel.chiPengGang.method
     /// `.lq.Lobby.createRoom`
-    static let createRoomMethod = ".lq.Lobby.createRoom"
+    nonisolated static let createRoomMethod = ".lq.Lobby.createRoom"
     /// `.lq.Lobby.addRoomRobot`
     static let addRoomRobotMethod = ".lq.Lobby.addRoomRobot"
     /// `.lq.Lobby.startRoom`
     static let startRoomMethod = ".lq.Lobby.startRoom"
     /// `.lq.Lobby.joinRoom`
-    static let joinRoomMethod = ".lq.Lobby.joinRoom"
+    nonisolated static let joinRoomMethod = ".lq.Lobby.joinRoom"
     /// `.lq.Lobby.leaveRoom`
     static let leaveRoomMethod = ".lq.Lobby.leaveRoom"
     /// `.lq.Lobby.fetchRoom`
     static let fetchRoomMethod = ".lq.Lobby.fetchRoom"
     /// `.lq.Lobby.cancelMatch`
-    static let cancelMatchMethod = ".lq.Lobby.cancelMatch"
+    nonisolated static let cancelMatchMethod = ".lq.Lobby.cancelMatch"
     /// `.lq.Lobby.startUnifiedMatch`（現行段位場入口；取代 `matchGame`）
-    static let startUnifiedMatchMethod = ".lq.Lobby.startUnifiedMatch"
+    nonisolated static let startUnifiedMatchMethod = ".lq.Lobby.startUnifiedMatch"
     /// `.lq.Lobby.cancelUnifiedMatch`
-    static let cancelUnifiedMatchMethod = ".lq.Lobby.cancelUnifiedMatch"
+    nonisolated static let cancelUnifiedMatchMethod = ".lq.Lobby.cancelUnifiedMatch"
     /// `.lq.Lobby.fetchAccountInfo`
     static let fetchAccountInfoMethod = ".lq.Lobby.fetchAccountInfo"
     /// `.lq.Lobby.fetchGamingInfo`
@@ -185,7 +202,8 @@ enum LiqiRequestBuilder {
         if cancelOperation { fields.append(.bool(field: 4, value: true)) }
         if moqie { fields.append(.bool(field: 5, value: true)) }
         if timeuse != 0 { fields.append(.varint(field: 6, value: UInt64(timeuse))) }
-        return LiqiRequestSpec(method: inputOperationMethod, fields: fields)
+        let input = LiqiRequestSpec.GameInput(type: type, index: index ?? 0, tile: tile, cancel: cancelOperation)
+        return LiqiRequestSpec(method: inputOperationMethod, fields: fields, gameInput: input)
     }
 
     /// `ReqChiPengGang`（type=1, index=2, cancel_operation=3, timeuse=6）
@@ -198,7 +216,8 @@ enum LiqiRequestBuilder {
         if let index, index != 0 { fields.append(.varint(field: 2, value: UInt64(index))) }
         if cancelOperation { fields.append(.bool(field: 3, value: true)) }
         if timeuse != 0 { fields.append(.varint(field: 6, value: UInt64(timeuse))) }
-        return LiqiRequestSpec(method: inputChiPengGangMethod, fields: fields)
+        let input = LiqiRequestSpec.GameInput(type: type, index: index ?? 0, tile: nil, cancel: cancelOperation)
+        return LiqiRequestSpec(method: inputChiPengGangMethod, fields: fields, gameInput: input)
     }
 
     /// 打牌（type=1）

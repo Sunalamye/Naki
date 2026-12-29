@@ -177,7 +177,7 @@ final class WebSession {
     }
 
     /// 射後不理：失敗一律寫 `bridgeLog`（`label` 說明這次在做什麼），不靜默吞掉。
-    /// 回傳的 Task 只給測試等待用。
+    /// 呼叫端可等待執行完畢再同步畫面。
     @discardableResult
     func fireJavaScript(_ script: String, label: String) -> Task<Void, Never> {
         let backend = backend
@@ -276,6 +276,7 @@ final class WebSession {
     /// 每次都 `set()`，會把插件剛設的顏色覆蓋掉（live 實測 2026-08-11 確認過這個衝突）。
     /// 關閉顯示（`.off`）時清一次並清空推薦——使用者關掉的東西不該還在畫面上。
     func syncHighlight() async {
+        let revision = store.invalidateHighlight()
         let script = Self.recommendationScript(
             show: store.autoPlayMode.showRecommendation,
             recommendations: store.recommendations,
@@ -284,7 +285,8 @@ final class WebSession {
             snapshot: LiqiOperationStore.shared.latest,
             recommendationsOplistSequence: store.recommendationsOplistSequence)
         do {
-            _ = try await backend.callJavaScript(script)
+            let result = try await backend.callJavaScript(script)
+            store.acceptHighlight(result as? [String] ?? [], revision: revision)
         } catch {
             bridgeLog("[Plugin] Recommendation sync failed: \(error.localizedDescription)")
         }
@@ -300,29 +302,7 @@ final class WebSession {
                                      recommendationsOplistSequence: UInt64?) -> String {
         let recos = show ? recommendations : []
         let current = snapshot?.sequence == recommendationsOplistSequence
-        var callTiles: [String] = []
-        if current, let top = recos.first {
-            let type: LiqiOperationType?
-            switch top.actionType {
-            case .chi: type = .chi
-            case .pon: type = .pon
-            case .kan: type = snapshot?.kanOperation
-            default: type = nil
-            }
-            if let type, let combinations = snapshot?.operation(of: type)?.combination {
-                let index: Int?
-                if type == .chi {
-                    index = snapshot?.chiCombinationIndex(variant: top.chiVariant ?? 0)
-                } else {
-                    index = combinations.count == 1 ? 0 : nil
-                }
-                if let index, combinations.indices.contains(index) {
-                    callTiles = combinations[index].split(separator: "|").compactMap {
-                        LiqiTile.mjai(fromMajsoul: String($0))
-                    }
-                }
-            }
-        }
+        let callTiles = current ? recos.first.flatMap { snapshot?.meldChoice(for: $0)?.tiles } ?? [] : []
         let context: [String: Any] = [
             // The drawn tile is stored separately from tehai, but is also visible on the board.
             "hand": show ? tehaiTiles + [tsumoTile].compactMap { $0 } : [],
@@ -333,7 +313,19 @@ final class WebSession {
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let published = NakiWebSocketScript.publishRecommendations(
             json: recommendationsJSON(recos), contextJSON: contextJSON)
-        return show ? published : published + "\n" + GameHighlightScript.clear
+        guard show else { return published + "\n" + GameHighlightScript.clear }
+        // 只認這次同步 hook 寫入的目標。未安裝、停用或沒反應時不沿用前一次的牌。
+        return """
+        const highlighter = window.__nakiHighlight;
+        const previous = highlighter?.state?.()?.targetRevision;
+        \(published)
+        const state = highlighter?.state?.();
+        if (!state?.installed || state.targetRevision === previous) return [];
+        return Object.keys(state.targets || {}).filter(tile => {
+          const color = state.targets[tile];
+          return Array.isArray(color) && (color.length === 3 || color[3] === 1);
+        });
+        """
     }
 
     /// 把推薦序列化成插件好用的 JSON（唯讀快照）。純函式，可測。

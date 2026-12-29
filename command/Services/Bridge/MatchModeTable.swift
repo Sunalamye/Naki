@@ -157,6 +157,10 @@ nonisolated enum MatchSid {
         return Int(parts[1])
     }
 
+    static func expectedSanma(_ sid: String) -> Bool? {
+        modeId(of: sid).flatMap(MatchModeTable.entry(id:))?.is3P
+    }
+
     /// 用觀察到的 group 組一個新 sid
     static func make(group: String, modeId: Int) -> String {
         "\(group):\(modeId)"
@@ -192,7 +196,9 @@ nonisolated enum RematchTargetResolver {
                         preference: RoomPreference,
                         observations: [ObservedMatchSids.Observation]) -> RematchTarget? {
         // 這個人數的、已確認的觀察（最可靠的來源）
-        let confirmed = observations.filter { $0.is3P == sanma }
+        let confirmed = observations.filter {
+            $0.is3P == sanma && (MatchSid.expectedSanma($0.sid) ?? sanma) == sanma
+        }
 
         // 兩種情況都退回「沿用上次打的那個房間」——不猜房間，但也不至於停擺：
         // ① 段位不明；② 段位已知但表裡沒有進得去的房間（`pick` 回 nil）。

@@ -200,7 +200,7 @@ final class AutoPlayEngine {
         /// 送出前的模擬人類延遲；nil＝用 `ActionDelayModel`（正式路徑）。
         ///
         /// 第二個參數是使用者的延遲係數（`Context.actionDelayScale`），第三個是該批
-        /// 操作的總時限秒數（0＝未知）：seam 帶著它們，測試才驗得到「引擎真的把 stepper 與
+        /// 操作剩餘秒數（0＝未知，已耗盡時略過延遲）：seam 帶著它們，測試才驗得到「引擎真的把 stepper 與
         /// 時限讀出來並往下傳」，而不是寫進去沒人讀的假控制。
         /// 正式路徑（nil）走 `ActionDelayModel.delay(for:scale:deadline:)`。
         var actionDelay: ((Recommendation.ActionType?, Double, TimeInterval) -> TimeInterval)?
@@ -219,10 +219,8 @@ final class AutoPlayEngine {
         /// ——RESPONSE 可能假成功、或 hook 漏了那個 frame，沒有這道 watchdog 會整局卡在
         /// 結算畫面、不重試也不 resync。結算窗口有數十秒，這個上限給得寬。
         var confirmAckWatchdog: TimeInterval = 6.0
-        /// watchdog 重送的次數上限。用完仍等不到 `ActionNewRound`
-        /// 就放掉 `confirmPending`——若瀏覽器其實已進下一局（我們漏收了 frame），繼續無限
-        /// 重送會讓正常自動打牌被 confirm 永久餓死；放掉後自動打牌能對「實際正在進行的那局」
-        /// 恢復。若真的卡在結算，退回「使用者自己點確認」的基準，不會更糟。3 這個數字的理由未知。
+        /// 初送之外最多再派送幾批；上一批從未收到 ACK 與收到 ACK 卻等不到開局共用。
+        /// 用盡即放掉局間確認，顯示警告並恢復一般輪詢。
         var confirmMaxWatchdogResends: Int = 3
         /// 時鐘 seam：watchdog 的起算與比對都用它，測試可注入可控時鐘。
         /// 用它而不是 runConfirmCycle 的入口時間——ack 實際發生在 grace + 送出 + 等 RESPONSE
@@ -254,6 +252,7 @@ final class AutoPlayEngine {
 
     /// 目前這段停滯已經連續幾拍
     private var stallTicks = 0
+    private var stallSequence: UInt64?
     /// 送不出去的那批 oplist 與下一次可以再試的時間；換批即失效，送出成功就清掉
     private var backoff: (sequence: UInt64, delay: TimeInterval, until: Date, offline: Bool)?
     /// 目前回報出去的停滯（用來去重，只在真的變化時通知）
@@ -277,32 +276,38 @@ final class AutoPlayEngine {
     /// 輪詢間隔的睡眠；`wake()` 靠取消它提早叫醒迴圈
     private var nap: Task<Void, Never>?
     private var wakeRequested = false
+    private var activeDelay: Task<Void, Never>?
 
     /// 待處理的手動觸發（`requestManualTrigger`，唯一呼叫端是 `NakiRuntime.triggerAutoPlayNow`）
     private var pendingManual: TimeInterval?
 
-    /// 有一個局間結算等著送 confirmNewRound（`end_kyoku` 設、`ActionNewRound`／終局清）。
-    ///
-    /// 用一個 flag 而不是把確認塞進 oplist 路徑：局間結算沒有 oplist，它是「進下一局」
-    /// 的流程訊號，不是牌桌上的可用操作。
-    private(set) var confirmPending = false
+    /// 每局只有一份確認預算。相同局末重送不能覆寫 ACK 或重啟已用盡的預算。
+    private struct Confirmation {
+        // 連續允許自動確認的時間。暫停只清這個時鐘，保留 ACK 與已用額度。
+        var since: Date?
+        var ackedAt: Date?
+        var batches = 0
+    }
 
-    /// confirmNewRound 已被伺服器受理（第 2 層）的時間；`ActionNewRound`（第 3 層）到達或
-    /// 逾時前一直保留。nil＝尚未送出成功或已進下一局。`confirmPending && confirmAckedAt != nil`
-    /// 代表「已確認、等下一局」；confirmed 不可以直接清 pending，否則 watchdog 沒有起算點。
-    private(set) var confirmAckedAt: Date?
+    private enum ConfirmPhase {
+        case idle
+        case pending(Confirmation)
+        case abandoned
+    }
 
-    /// 進入 `confirmPending` 的時間；等不到 `ActionNewRound` 的停滯從這裡起算（ack 不重置）
-    private var confirmPendingSince: Date?
+    private var confirmPhase: ConfirmPhase = .idle
+    var confirmPending: Bool {
+        if case .pending = confirmPhase { return true }
+        return false
+    }
 
-    /// 已 watchdog 重送幾次。到上限就放掉 pending，避免自動打牌餓死。
-    private var confirmWatchdogResends = 0
+    var confirmAckedAt: Date? {
+        guard case .pending(let request) = confirmPhase else { return nil }
+        return request.ackedAt
+    }
 
-    /// 是否已進入「ACK 逾時後的 recovery 模式」。
-    /// 一旦第一次 ACK-timeout 就設 true，之後**每次** recovery dispatch（不論 confirmed
-    /// 或 failed）都消耗 budget——否則 resend 一直回 .failed 時 confirmAckedAt 停在 nil，
-    /// 永遠不進 watchdog 分支、counter 卡住、confirm 永久佔住 tick 讓自動打牌餓死。
-    private var confirmInRecovery = false
+    /// 舊請求回來時，下一局可能也已經結束。單靠 confirmPending 無從區分。
+    private var executionGeneration: UInt64 = 0
 
     /// 本輪的診斷軌跡（每輪開頭清空）
     private var trace: [String] = []
@@ -353,6 +358,7 @@ final class AutoPlayEngine {
         loop = nil
         nap?.cancel()
         nap = nil
+        wakeRequested = false
         state = .idle
         resetConfirm()
     }
@@ -374,13 +380,22 @@ final class AutoPlayEngine {
     /// 使用者改了模式。
     ///
     /// 重設去抖：切模式是明確的使用者意圖，不該被「剛才才觸發過同一個推薦」擋住。
-    func modeDidChange() {
-        debounce.reset()
-        wake()
+    func modeDidChange(wakeImmediately: Bool = true) {
+        invalidateActions()
+        if case .pending(var request) = confirmPhase, confirmBlocked() != nil {
+            request.since = nil
+            confirmPhase = .pending(request)
+        }
+        if wakeImmediately { wake() }
     }
 
     /// 手動觸發（MCP `bot_trigger`、模式切到自動時的立即送出）
     func requestManualTrigger(delay: TimeInterval) {
+        // 手動觸發可以取代尚未送出的動作，不能略過局末確認的 grace 或中斷傳送。
+        if case .waiting = state, !confirmPending {
+            executionGeneration &+= 1
+            activeDelay?.cancel()
+        }
         pendingManual = delay
         wake()
     }
@@ -393,7 +408,9 @@ final class AutoPlayEngine {
     /// 不 `wake()`：讓確認等到下一拍輪詢再處理，配合 `confirmGrace` 給終局訊號一個
     /// 先到並取消的窗口（避免對最後一局誤送 confirmNewRound）。
     func roundDidEnd() {
-        resetConfirm(pending: true)   // 新一局結束，重新開始「送出 → 受理 → 等下一局」
+        guard case .idle = confirmPhase else { return }
+        invalidateActions()
+        confirmPhase = .pending(Confirmation())
     }
 
     /// 下一局開始（`ActionNewRound` → `start_kyoku`）——權威推進（第 3 層），確認已生效。
@@ -409,12 +426,19 @@ final class AutoPlayEngine {
         resetConfirm()
     }
 
-    private func resetConfirm(pending: Bool = false) {
-        confirmPending = pending
-        confirmPendingSince = pending ? timing.clock() : nil
-        confirmAckedAt = nil
-        confirmWatchdogResends = 0
-        confirmInRecovery = false
+    private func invalidateActions() {
+        executionGeneration &+= 1
+        activeDelay?.cancel()
+        pendingManual = nil
+        debounce.reset()
+        backoff = nil
+        lastNonSendReason = nil
+        updateStall(reason: nil)
+    }
+
+    private func resetConfirm() {
+        invalidateActions()
+        confirmPhase = .idle
     }
 
     private func tick() async {
@@ -441,6 +465,7 @@ final class AutoPlayEngine {
         let nap = Task { _ = try? await Task.sleep(nanoseconds: Self.nanoseconds(interval)) }
         self.nap = nap
         await nap.value
+        guard self.nap == nap else { return }
         self.nap = nil
         wakeRequested = false
     }
@@ -499,17 +524,11 @@ final class AutoPlayEngine {
                                  gate: gate)
 
         case .sendPass:
-            guard let snapshot,
-                  let callOp = snapshot.operations.compactMap({ $0.type })
-                    .first(where: { $0.isCallOpportunity })
-            else {
+            guard let snapshot, snapshot.canDecline else {
                 return finish(gate: gate, outcome: .notSent(reason: "no_call_operation"))
             }
-            // pass 要送 inputChiPengGang 還是 inputOperation，取決於這批機會的類型
-            // （吃/碰/大明槓走前者，榮和等走後者），故從快照裡實際的機會操作取通道。
-            note("⏰ 副露機會無推薦(Mortal 判斷不做) → 自動送出過 (ops=\(snapshot.rawTypes))",
-                 to: .event)
-            return await sendPass(snapshot: snapshot, channel: callOp.channel, gate: gate)
+            note("⏰ 選項逾時仍無推薦 → 取消 (ops=\(snapshot.rawTypes))", to: .event)
+            return await sendPass(snapshot: snapshot, channel: snapshot.passChannel, gate: gate)
 
         case .proceed:
             guard let snapshot, let top = ctx.recommendations.first else {
@@ -523,14 +542,17 @@ final class AutoPlayEngine {
                                     for: snapshot) {
                 return finish(gate: gate, outcome: .notSent(reason: "recommendations_stale"))
             }
-            let delay = actionDelay(for: top.actionType,
+            let total = (Double(snapshot.timeFixed) + Double(snapshot.timeAdd)) / 1000
+            let elapsed = max(0, now.timeIntervalSince(snapshot.capturedAt))
+            // 0 在模型裡表示未知。已過期的已知視窗不能再按未知時限抽樣。
+            let delay = total > 0 && elapsed >= total ? 0 : actionDelay(for: top.actionType,
                                     tile: top.displayTile,
                                     // 摸切＝要打的正是這一巡摸到的那張
                                     tsumogiri: ctx.tsumoTile != nil
                                         && ctx.tsumoTile == top.displayTile,
                                     scale: ctx.actionDelayScale,
-                                    deadline: (Double(snapshot.timeFixed) + Double(snapshot.timeAdd)) / 1000)
-            guard debounce.allows(key: "\(top.actionType.rawValue)-\(top.displayTile)",
+                                    deadline: max(0, total - elapsed))
+            guard debounce.allows(key: "\(snapshot.sequence)-\(top.actionType.rawValue)-\(top.displayTile)",
                                   isPass: top.actionType == .none,
                                   window: delay + timing.debounceSlack,
                                   now: now)
@@ -617,80 +639,85 @@ final class AutoPlayEngine {
     /// 沒有這道 watchdog 會整局卡在結算畫面。
     @discardableResult
     func runConfirmCycle() async -> AutoConfirmCycleResult {
-        guard confirmPending else { return .noPending }
-
+        guard case .pending(var request) = confirmPhase else { return .noPending }
+        guard state == .idle else { return .skipped(.actionInFlight) }
         beginCycle()
 
-        // 伺服器已發新 oplist（updateStall 以 pending 為前提）卻仍卡在等確認：
-        // confirm 期間 tick 不跑 runCycle，不在這裡報就上不了畫面
-        if let since = confirmPendingSince,
-           timing.clock().timeIntervalSince(since) >= timing.confirmAckWatchdog {
-            updateStall(reason: context().mode.sendsActions ? "confirmStalled" : nil)
-        }
-
-        // 已受理、正在等 ActionNewRound：watchdog 內就安靜等，逾時才進入 recovery。
-        if let ackedAt = confirmAckedAt {
-            if timing.clock().timeIntervalSince(ackedAt) < timing.confirmAckWatchdog {
-                return .awaitingRound
-            }
-            // 逾時：ActionNewRound 沒到 → 進入 recovery 模式（下面消耗 budget 重送）。
-            confirmAckedAt = nil
-            confirmInRecovery = true
-        }
-
-        // 閘門先於 recovery 預算：skip 沒有 dispatch，不能消耗預算、也不能寫假的重送 log。
-        let ctx = context()
-        if let reason = AutoPlayGate.allowsConfirm(isAutoMode: ctx.mode.sendsActions, isSanma: ctx.isSanma,
-                                                   sanmaEngineAvailable: ctx.sanmaEngineAvailable) {
-            // 不記 log：這條路一秒判一次（pending 期間），記下來會淹掉 log。
-            // 使用者在 `.off`/`.recommend`/三麻自己確認，ActionNewRound 到達會清 pending。
+        if let reason = confirmBlocked() {
+            request.since = nil
+            confirmPhase = .pending(request)
+            updateStall(reason: nil)
             return .skipped(reason)
         }
-
-        // Recovery 模式：**每一次** dispatch 都消耗 budget，不論這次是 confirmed 還是 failed。
-        // 改成只在「ACK 後再次逾時」才 +1 的話，resend 一直回 .failed 時 confirmAckedAt 停在
-        // nil、永遠不進 watchdog 分支、counter 卡在 1，confirm 會永久佔住 tick 讓自動打牌餓死。
-        if confirmInRecovery {
-            confirmWatchdogResends += 1
-            if confirmWatchdogResends > timing.confirmMaxWatchdogResends {
-                note("⚠️ confirmNewRound 重送 \(timing.confirmMaxWatchdogResends) 次仍等不到 "
-                     + "ActionNewRound → 放掉待確認，讓自動打牌對實際進行中的那局恢復", to: .event)
-                resetConfirm()
-                return .abandoned
-            }
-            note("⏱️ confirmNewRound recovery 重送 "
-                 + "(\(confirmWatchdogResends)/\(timing.confirmMaxWatchdogResends))", to: .event)
+        let now = timing.clock()
+        let since = request.since ?? now
+        request.since = since
+        confirmPhase = .pending(request)
+        let elapsed = max(0, now.timeIntervalSince(since))
+        if request.batches > 0 && elapsed >= timing.confirmAckWatchdog {
+            reportConfirmStall(elapsed: elapsed)
+        }
+        if let ackedAt = request.ackedAt, now.timeIntervalSince(ackedAt) < timing.confirmAckWatchdog {
+            return .awaitingRound
         }
 
+        // 初送 + 固定次數重送。ACK 只啟動等待，不補回額度。跳過的輪詢不計。
+        if request.batches > timing.confirmMaxWatchdogResends {
+            note("⚠️ confirmNewRound 已達重送上限，停止等待下一局", to: .event)
+            confirmPhase = .abandoned
+            reportConfirmStall(elapsed: elapsed)
+            return .abandoned
+        }
+        let generation = executionGeneration
         let policy = timing.confirmPolicy
-        note("🏁 局間結算：送出 confirmNewRound (\(policy.maxAttempts) 次上限)", to: .event)
-
         let outcome = await occupy(delay: timing.confirmGrace) {
             await AutoConfirmDispatcher.send(
                 policy: policy,
-                // 下一局已開始（roundDidBegin 清 pending）或迴圈被停掉 → 停手
-                isSuperseded: { !self.confirmPending || Task.isCancelled },
+                isSuperseded: {
+                    Task.isCancelled || self.executionGeneration != generation
+                        || !self.confirmPending || self.confirmBlocked() != nil
+                },
+                wait: { await self.sleep($0, sequence: nil) },
                 log: { self.note($0, to: .event) },
                 send: self.confirmSend(awaitResponseMs: policy.awaitResponseMs))
         }
-
-        switch outcome {
-        case .confirmed:
-            // 第 2 層達成，但還沒進下一局：保留 pending、記**實際 ack 時間**（clock() 在
-            // occupy/grace/送出/等 RESPONSE 之後才讀，不是 cycle 入口時間），交給 watchdog
-            // 等第 3 層。用入口時間當起算點會讓後段 attempt 成功時 watchdog 立刻誤判逾時。
-            confirmAckedAt = timing.clock()
-        case .superseded:
-            confirmPending = false
-            confirmAckedAt = nil
-        case .failed:
-            break   // 保留 pending，下一輪重試
+        guard executionGeneration == generation, confirmPending, !Task.isCancelled else {
+            return .dispatched(.superseded)
         }
+        // 暫停或切模式保留待確認，只有局面推進才撤銷它。
+        guard outcome != .superseded else { return .dispatched(outcome) }
+        if outcome == .offline {
+            // 保留原局、原 ACK 與剩餘額度。新局或終局會照常撤銷，不在每次重連盲目重啟。
+            if request.batches == 0 && elapsed >= timing.confirmAckWatchdog {
+                reportConfirmStall(elapsed: elapsed)
+            }
+            return .dispatched(.offline)
+        }
+        request.batches += 1
+        if case .confirmed = outcome {
+            request.ackedAt = timing.clock()
+        } else {
+            request.ackedAt = nil
+        }
+        confirmPhase = .pending(request)
         return .dispatched(outcome)
     }
 
-    /// 送 confirmNewRound 的實際通道。正式路徑走 `sender.sendAwaitingResponse`
-    /// （送出 + 等同 msgId RESPONSE）；測試可用 `Timing.confirmSend` 注入。
+    private func confirmBlocked() -> AutoPlayGate.Reason? {
+        let ctx = context()
+        return AutoPlayGate.allowsConfirm(isAutoMode: ctx.mode.sendsActions, isSanma: ctx.isSanma,
+                                          sanmaEngineAvailable: ctx.sanmaEngineAvailable)
+    }
+
+    // 局間本來就可以沒有 oplist。此時 sequence 以 0 表示，不依賴下一局的操作表。
+    private func reportConfirmStall(elapsed: TimeInterval) {
+        stallTicks += 1
+        let stall = AutoPlayStall(reason: "confirmStalled", consecutiveTicks: stallTicks,
+                                  sinceSequence: store.pending?.sequence ?? 0, elapsedSeconds: Int(elapsed))
+        reportedStall = stall
+        onStallChanged(stall)
+    }
+
     private func confirmSend(awaitResponseMs: Int) -> () async -> LiqiToolSendOutcome {
         if let injected = timing.confirmSend { return injected }
         return {
@@ -705,12 +732,14 @@ final class AutoPlayEngine {
     ///
     /// 舊實作是一個裸 `UUID?` 加一個 `clearExecutionIfCurrent(_:)`，要求 8 條 return
     /// 路徑各自記得歸零；漏一條就是「1 秒輪詢永久停用」。`defer` 讓它變成語言保證。
-    private func occupy<T>(delay: TimeInterval, _ body: () async -> T) async -> T {
+    private func occupy<T>(delay: TimeInterval, sequence: UInt64? = nil, _ body: () async -> T) async -> T {
         let id = UUID()
         state = .waiting(id: id, delay: delay)
-        defer { state = .idle }
-        await sleep(delay)
-        state = .executing(id: id)
+        defer {
+            if state == .executing(id: id) { state = .idle }
+        }
+        await sleep(delay, sequence: sequence)
+        if state == .waiting(id: id, delay: delay) { state = .executing(id: id) }
         return await body()
     }
 
@@ -721,8 +750,9 @@ final class AutoPlayEngine {
                          snapshot: LiqiOperationSnapshot,
                          delay: TimeInterval,
                          gate: AutoPlayGate.Decision?) async -> AutoPlayCycle {
-        await occupy(delay: delay) {
-            await self.deliver(requested: requested,
+        let generation = executionGeneration
+        return await occupy(delay: delay, sequence: snapshot.sequence) {
+            await self.deliver(generation: generation, requested: requested,
                                requestedTile: requestedTile,
                                snapshot: snapshot,
                                gate: gate)
@@ -731,7 +761,7 @@ final class AutoPlayEngine {
 
     /// 送出（含重試）。舊實作是 `executeAutoPlayActionWithRetry` ⇄ `checkAndRetryIfNeeded`
     /// 兩個 async 函式互相遞迴（深度 15）；這裡是一個 while 迴圈。
-    private func deliver(requested initialAction: Recommendation.ActionType,
+    private func deliver(generation: UInt64, requested initialAction: Recommendation.ActionType,
                          requestedTile initialTile: String,
                          snapshot: LiqiOperationSnapshot,
                          gate: AutoPlayGate.Decision?) async -> AutoPlayCycle {
@@ -742,8 +772,8 @@ final class AutoPlayEngine {
 
         while attempt < timing.maxAttempts {
             // 延遲與重試間隔的 sleep 被取消時會立刻返回，不能接著把動作送出去
-            if Task.isCancelled {
-                return finish(gate: gate, outcome: .notSent(reason: "cancelled"))
+            if Task.isCancelled || executionGeneration != generation {
+                return interrupted(gate: gate)
             }
             attempt += 1
 
@@ -760,6 +790,10 @@ final class AutoPlayEngine {
 
             // 每次重試都重新取上下文：延遲／重試期間模型可能已經重算推薦。
             let ctx = context()
+            if AutoPlayGate.isStale(recommendationsOplistSequence: ctx.recommendationsOplistSequence,
+                                    for: snapshot) {
+                return finish(gate: gate, outcome: .notSent(reason: "recommendations_stale"))
+            }
 
             // ② 送出前的唯一決策點：終局保護（伺服器提供和牌就一定和，凌駕 AI）、
             //    模式閘門、以及確認該動作真的在這批 oplist 裡。
@@ -777,7 +811,7 @@ final class AutoPlayEngine {
             switch decision {
             case .send(let resolvedAction, let resolvedTile):
                 action = resolvedAction
-                tile = resolvedTile.isEmpty ? requestedTile : resolvedTile
+                tile = resolvedAction == .none ? "" : (resolvedTile.isEmpty ? requestedTile : resolvedTile)
             case .surfaceOnly(let resolvedAction, _):
                 note("模式非自動，僅顯示不送出: \(resolvedAction.rawValue)", to: .log)
                 return finish(gate: gate, outcome: .surfaced(resolvedAction))
@@ -811,9 +845,14 @@ final class AutoPlayEngine {
 
             // 送出結果只進軌跡：正式路徑已經由 `LiqiActionSender.logHandler` 記過一次，
             // 這裡再送一次 log 通道就會在 /logs 出現兩行。
-            note(result?.logLine ?? "❌ 未送出（組不出 request）: \(action.rawValue)", to: .traceOnly)
-
-            if result?.success == true {
+            guard executionGeneration == generation, !Task.isCancelled else { return interrupted(gate: gate) }
+            // 此次無法組成請求（例如副露組合不唯一）。保留操作表等新推薦。
+            guard let result else {
+                note("❌ 未送出（組不出 request）: \(action.rawValue)", to: .traceOnly)
+                return finish(gate: gate, outcome: .notSent(reason: "invalid_request"))
+            }
+            note(result.logLine, to: .traceOnly)
+            if result.success {
                 backoff = nil
                 if action == .hora { note("✅ 已宣告和牌", to: .event) }
                 return finish(gate: gate,
@@ -824,7 +863,7 @@ final class AutoPlayEngine {
             requested = action
             requestedTile = tile
 
-            let offline = result?.isOffline == true
+            let offline = result.isOffline
             // 沒有連線就停手等重連；和牌例外（漏和不可逆，短暫斷線仍值得在本輪重送）
             if offline, action != .hora {
                 note("❌ 與雀魂的連線已中斷，停止重送 \(action.rawValue)，等重連", to: .event)
@@ -837,11 +876,11 @@ final class AutoPlayEngine {
                 switch action {
                 case .hora:
                     // 和牌不可逆：放棄一定要留下原因，而且 oplist 保留給下一輪
-                    note("❌ 和牌送出失敗 \(attempt) 次, 放棄 (\(result?.logLine ?? "no result"))",
+                    note("❌ 和牌送出失敗 \(attempt) 次, 放棄 (\(result.logLine))",
                          to: .event)
                     horaFailedSequence = snapshot.sequence
                 case .none:
-                    note("❌ Pass 送出失敗 \(attempt) 次, 放棄 (\(result?.logLine ?? "no result"))",
+                    note("❌ Pass 送出失敗 \(attempt) 次, 放棄 (\(result.logLine))",
                          to: .event)
                 default:
                     note("❌ 已達最大重試次數 (\(attempt)), ops=\(snapshot.rawTypes)", to: .log)
@@ -852,7 +891,7 @@ final class AutoPlayEngine {
             }
 
             note("⚠️ \(action.rawValue) 送出失敗, 重試 \(attempt + 1)/\(limit)", to: .event)
-            await sleep(retryDelay(for: action))
+            await sleep(retryDelay(for: action), sequence: snapshot.sequence)
         }
 
         return finish(gate: gate,
@@ -865,24 +904,35 @@ final class AutoPlayEngine {
     private func sendPass(snapshot: LiqiOperationSnapshot,
                           channel: LiqiActionChannel,
                           gate: AutoPlayGate.Decision?) async -> AutoPlayCycle {
-        await occupy(delay: 0) {
+        let generation = executionGeneration
+        return await occupy(delay: 0) {
             var lastSendOffline = false
             let outcome = await AutoPassDispatcher.send(
                 sequence: snapshot.sequence,
                 store: self.store,
                 policy: .init(maxAttempts: self.retryLimit(for: .none), delay: self.timing.passRetry),
                 // 迴圈被停掉（App 收掉）就別再送
-                isCurrent: { !Task.isCancelled },
+                isCurrent: {
+                    let ctx = self.context()
+                    return !Task.isCancelled && self.executionGeneration == generation
+                        && ctx.mode.sendsActions && ctx.seat == snapshot.seat
+                        && AutoPlayGate.sanmaAllows(isSanma: ctx.isSanma, sanmaCapableDecision: ctx.sanmaCapableDecision)
+                        && (ctx.recommendations.isEmpty
+                            || AutoPlayGate.isStale(recommendationsOplistSequence: ctx.recommendationsOplistSequence,
+                                                    for: snapshot))
+                },
+                wait: { await self.sleep($0, sequence: snapshot.sequence) },
                 log: { self.note($0, to: .event) },
                 send: {
                     let result = await AutoPlayActionExecutor.sendAndVerify(
-                        action: .none, spec: LiqiRequestBuilder.cancel(channel: channel),
+                        action: .none, spec: LiqiRequestBuilder.cancel(channel: channel), expected: nil,
                         sender: self.sender, awaitResponseMs: self.timing.actionAwaitResponseMs,
                         echoTimeoutMs: 0, event: { self.note($0, to: .event) })
                     lastSendOffline = result.isOffline
                     return result
                 })
 
+            guard self.executionGeneration == generation else { return self.interrupted(gate: gate) }
             switch outcome {
             case .handled(let attempts):
                 return self.finish(gate: gate, outcome: .passed(attempts: attempts, handled: true))
@@ -968,6 +1018,11 @@ final class AutoPlayEngine {
     /// 一秒一次的重複原因只會出現一行，卡住時能直接 grep 出「為什麼沒送」。
     private var lastNonSendReason: String?
 
+    private func interrupted(gate: AutoPlayGate.Decision?) -> AutoPlayCycle {
+        // 已換局，不能再改新局的停滯或重試狀態。
+        AutoPlayCycle(gate: gate, outcome: .notSent(reason: "cancelled"), log: trace, overrode: nil)
+    }
+
     private func finish(gate: AutoPlayGate.Decision?,
                         outcome: AutoPlayCycleOutcome) -> AutoPlayCycle {
         let reason: String?
@@ -989,7 +1044,18 @@ final class AutoPlayEngine {
             lastNonSendReason = nil
         }
         // 等推論的寬限期不算停滯；非自動類模式本來就不會送，不累計
-        if outcome != .skipped(.awaitingInference) {
+        let keepConfirmAlert = reportedStall?.reason == "confirmStalled" && store.pending == nil
+            && context().mode.sendsActions
+        // 等模型的寬限期不計時，但若是另一批操作，舊警報必須立刻撤掉。
+        if let sequence = store.pending?.sequence, stallSequence != sequence {
+            stallTicks = 0
+            stallSequence = sequence
+            if reportedStall != nil {
+                reportedStall = nil
+                onStallChanged(nil)
+            }
+        }
+        if outcome != .skipped(.awaitingInference), !keepConfirmAlert {
             updateStall(reason: context().mode.sendsActions ? reason : nil)
         }
         return AutoPlayCycle(gate: gate, outcome: outcome, log: trace, overrode: overrode)
@@ -1012,6 +1078,7 @@ final class AutoPlayEngine {
         guard let reason, let pending = store.pending else {
             // 送出成功，或這一拍根本沒有決策機會 → 停滯結束
             stallTicks = 0
+            stallSequence = nil
             horaFailedSequence = nil
             if reportedStall != nil {
                 reportedStall = nil
@@ -1041,9 +1108,24 @@ final class AutoPlayEngine {
 
     // MARK: - 睡眠
 
-    private func sleep(_ seconds: TimeInterval) async {
-        guard seconds > 0 else { return }
-        try? await Task.sleep(nanoseconds: Self.nanoseconds(seconds))
+    /// 同批推薦刷新只排下一拍，保留這次延遲。換批、失效或父工作取消才提早結束。
+    /// 回來後由各送出路徑重新驗證世代、批次與權限。
+    private func sleep(_ seconds: TimeInterval, sequence: UInt64?) async {
+        guard seconds > 0, !Task.isCancelled else { return }
+        let delay = Task { _ = try? await Task.sleep(nanoseconds: Self.nanoseconds(seconds)) }
+        activeDelay = delay
+        if let sequence { store.registerDelay(delay, for: sequence) }
+        await withTaskCancellationHandler {
+            await delay.value
+        } onCancel: {
+            delay.cancel()
+        }
+        if sequence != nil { store.removeDelay(delay) }
+        guard activeDelay == delay else { return }
+        activeDelay = nil
+        if !Task.isCancelled, let sequence, let current = store.pending, current.sequence != sequence {
+            wakeRequested = true
+        }
     }
 
     private static func nanoseconds(_ seconds: TimeInterval) -> UInt64 {

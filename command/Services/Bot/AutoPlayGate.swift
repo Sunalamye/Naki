@@ -62,7 +62,7 @@ nonisolated enum AutoPlayGate {
         /// 副露機會在多久之後才允許因「沒推薦」而送過
         let callPassGrace: TimeInterval
         /// `recommendations` 是針對哪一批 oplist 算的（`Context.recommendationsOplistSequence`）。
-        /// 比當前 snapshot 舊＝明確過期；nil＝未知，不當成過期。
+        /// 與當前 snapshot 不同＝明確過期；nil＝未知，不當成過期。
         /// 用 `let`：optional `var` 會被 memberwise init 補上 nil 預設值，漏傳就等於「不算過期」。
         let recommendationsOplistSequence: UInt64?
     }
@@ -95,7 +95,7 @@ nonisolated enum AutoPlayGate {
         // 引擎對新視窗沒有產出（推論失敗、逾時）時，舊推薦會一直擋在 stale guard，
         // 「過」永遠送不出去。有和牌的批次不在此列，維持走 resolver。
         // 三麻非雲端決策不會走到這裡（上面已擋），其副露視窗交給伺服器逾時自動判過。
-        let staleCallOnly = snapshot.isCallOpportunity
+        let staleCallOnly = snapshot.canDecline
             && isStale(recommendationsOplistSequence: input.recommendationsOplistSequence, for: snapshot)
 
         if input.recommendations.isEmpty || staleCallOnly {
@@ -117,8 +117,7 @@ nonisolated enum AutoPlayGate {
 
             // 過了寬限期仍然沒有推薦，才視為「模型判斷不做」。
             // 只在確實是我方副露機會時補送；沒人送 cancel 的話對局會停到伺服器逾時代打。
-            let isCall = snapshot.operations.compactMap(\.type).contains { $0.isCallOpportunity }
-            return isCall ? .sendPass : .skip(.noRecommendation)
+            return snapshot.canDecline ? .sendPass : .skip(.noRecommendation)
         }
 
         guard let first = input.recommendations.first else { return .skip(.noRecommendation) }
@@ -126,7 +125,7 @@ nonisolated enum AutoPlayGate {
         // discard 必須仍有打牌／立直操作，代表確實輪到自己打牌。
         // 已換成別家回合或只剩吃碰機會時重新觸發，會送出遲到或重複的打牌。
         if first.actionType == .discard,
-           !snapshot.contains(.discard), !snapshot.contains(.riichi) {
+           !snapshot.contains(.discard), !snapshot.contains(.riichi), !snapshot.isOptionalSelfPrompt {
             // 但這批機會裡有伺服器授權的和牌時，「跳過」就是棄和。
             //
             // 典型形狀：榮和視窗（`[pon, ron]`）帶新 oplist 抵達，而推薦還停在上一巡
@@ -147,7 +146,7 @@ nonisolated enum AutoPlayGate {
         !isSanma || sanmaCapableDecision
     }
 
-    /// 推薦明確是為更早的機會算的，而這批機會沒有伺服器授權的和牌——不得拿它回應這批機會。
+    /// 推薦明確是為其他機會算的，而這批機會沒有伺服器授權的和牌——不得拿它回應這批機會。
     ///
     /// - provenance 未知（nil）不算過期：strict 等號會讓整局 0 觸發（實測）。
     /// - 有和牌不算：resolver 會把和牌排在推薦之上，擋下來只會漏和（不可逆）。
@@ -157,7 +156,7 @@ nonisolated enum AutoPlayGate {
     static func isStale(recommendationsOplistSequence: UInt64?,
                         for snapshot: LiqiOperationSnapshot) -> Bool {
         guard let recSeq = recommendationsOplistSequence else { return false }
-        return recSeq < snapshot.sequence && snapshot.horaOperation == nil
+        return recSeq != snapshot.sequence && snapshot.horaOperation == nil
     }
 
     /// 局間確認（`confirmNewRound`）的閘門：只看 mode 與三麻 fail-closed。
