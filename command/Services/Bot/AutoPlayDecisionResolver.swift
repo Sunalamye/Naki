@@ -155,7 +155,7 @@ nonisolated enum AutoPlayDecisionResolver {
         case .hora:
             return snapshot.horaOperation != nil
         case .kita:
-            // 拔北（三麻）：oplist type 11（babei）。只有三麻引擎（雲端 3p／本地 Akagi 三麻）
+            // 拔北（三麻）：oplist type 11（babei）。只有三麻引擎（雲端 3p、本機 AkagiSanma 或 Miai 三麻）
             // 會產出這種推薦（四麻 action space 46 沒有拔北槽位）。
             return snapshot.contains(.babei)
         case .ryukyoku:

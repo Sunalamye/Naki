@@ -17,6 +17,7 @@
 //
 
 import Foundation
+import MiaiCoreML
 
 // MARK: - Dependencies
 
@@ -149,7 +150,10 @@ enum NakiStatePayload {
       ],
       "bot": [
         "isActive": bot.isActive,
-        "model": bot.modelName,
+        "model": bot.inference?.name ?? bot.modelName,
+        "loadedModel": bot.loadedModel?.info.title as Any? ?? NSNull(),
+        "matchLength": bot.matchLength?.rawValue as Any? ?? NSNull(),
+        "decisionModel": bot.inference?.title as Any? ?? NSNull(),
         "seat": bot.playerId,
         "is3P": bot.is3P,
         "canDiscard": bot.canDiscard,

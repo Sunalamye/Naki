@@ -1004,7 +1004,7 @@ private struct FullAutoSetupSheet: View {
 
     @Binding var sanma: Bool
     @Binding var room: RoomPreference
-    /// 是否有三麻引擎（本地 Akagi 三麻或雲端 3p；決定要不要對三麻掛警告）
+    /// 是否有三麻引擎（本機 AkagiSanma、Miai 三麻或雲端 3p；決定要不要對三麻掛警告）
     let sanmaEngineAvailable: Bool
     let onStart: () -> Void
     let onCancel: () -> Void

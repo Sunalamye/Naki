@@ -95,7 +95,14 @@ final class SettingsStore {
     /// nil＝真實設定檔。test host 落 `naki.tests.host`；Debug 下 UI 測試以 `NAKI_UI_TEST_DEFAULTS_SUITE` 指定 suite，
     /// key 一出現就不落真實設定檔（不以 `naki.tests.` 開頭，含空字串，一律退回 `uiTestSuite`）。Release 忽略該 key。
     nonisolated static func resolveSuiteName(environment: [String: String]) -> String? {
-        if environment["XCTestConfigurationFilePath"] != nil { return "naki.tests.host" }
+        if environment["XCTestConfigurationFilePath"] != nil {
+            #if DEBUG
+            if let id = environment["NAKI_TEST_RUN_ID"].flatMap(UUID.init(uuidString:)) {
+                return "naki.tests.host." + id.uuidString
+            }
+            #endif
+            return "naki.tests.host"
+        }
         #if DEBUG
         if let suite = environment["NAKI_UI_TEST_DEFAULTS_SUITE"] { return suite.hasPrefix("naki.tests.") ? suite : uiTestSuite }
         #endif
@@ -518,11 +525,21 @@ final class SettingsStore {
     }
 
     /// Bearer API key。讀寫都在 Keychain；這份只是 UI 綁定用的記憶體鏡像。
-    var cloudAPIKey: String = CloudKeyStore.load() {
-        didSet {
-            guard cloudAPIKey != oldValue else { return }
+    // A fresh code signature may require macOS consent. Local-only startup
+    // and the AI model picker must never try to unlock a cloud credential.
+    @ObservationIgnored private var readCloudKey: () -> String = { CloudKeyStore.load() }
+    @ObservationIgnored private lazy var cachedCloudKey = readCloudKey()
+
+    var cloudAPIKey: String {
+        get {
+            _ = cloudProbeRevision
+            return cachedCloudKey
+        }
+        set {
+            guard newValue != cachedCloudKey else { return }
+            cachedCloudKey = newValue
             cloudProbeRevision &+= 1
-            CloudKeyStore.save(cloudAPIKey)
+            CloudKeyStore.save(newValue)
         }
     }
 
@@ -548,7 +565,7 @@ final class SettingsStore {
     var cloudConfig: CloudInferenceConfig {
         CloudInferenceConfig(enabled: cloudInferenceEnabled,
                              baseURL: cloudServerURL,
-                             apiKey: cloudAPIKey,
+                             apiKey: cloudInferenceEnabled ? cloudAPIKey : "",
                              model4P: cloudModel4P,
                              model3P: cloudModel3P)
     }
@@ -573,8 +590,9 @@ final class SettingsStore {
     /// 賦值，所以 `init()` 必須靠 inline 初值（讀 `standard`）；這個 init 在 MainActor 上，
     /// 以傳入的 suite 重讀一遍覆蓋。直接寫 `@Observable` 的備份欄位（`_name`）：經由屬性賦值會觸發
     /// `didSet`，把「與 `standard` 讀到的初值不同」的值回寫進 suite。
-    init(defaults: UserDefaults) {
+    init(defaults: UserDefaults, readCloudKey: @escaping () -> String = { CloudKeyStore.load() }) {
         self.defaults = defaults
+        self.readCloudKey = readCloudKey
         _localModels = LocalModelChoice.load(from: defaults)
         _appLanguage = Self.loadAppLanguage(from: defaults)
         _keepAliveInBackground = Self.loadKeepAliveInBackground(from: defaults)

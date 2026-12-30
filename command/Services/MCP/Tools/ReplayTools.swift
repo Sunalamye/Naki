@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import MiaiCoreML
 import MCPKit
 
 // MARK: - 列出錄影
@@ -62,6 +63,7 @@ struct ReplayGameTool: MCPTool {
         properties: [
             "file": .string("錄影檔名或完整路徑（用 replay_list 取得）"),
             "session": .string("錄影所在的 session 目錄（預設當次）"),
+            "length": .string("只有舊牌譜缺少賽制時才指定 east 或 south"),
             "viewer": .integer("舊牌譜缺少 id 時指定觀看座位，從 0 起算"),
             "limit": .integer("最多回傳幾步決策（預設 40）")
         ],
@@ -77,6 +79,7 @@ struct ReplayGameTool: MCPTool {
         }
         let limit = arguments["limit"] as? Int ?? 40
         let viewer = try ReplaySupport.seat(arguments["viewer"])
+        let length = try ReplaySupport.rule(arguments["length"])
 
         let url: URL
         if file.hasPrefix("/") {
@@ -98,7 +101,7 @@ struct ReplayGameTool: MCPTool {
         }
 
         return try await ReplaySupport.run(events: events, limit: limit, source: url.lastPathComponent,
-            models: .replay(LocalModelChoice.load(from: SettingsStore.standard)), viewer: viewer)
+            models: .replay(LocalModelChoice.load(from: SettingsStore.standard)), viewer: viewer, length: length)
     }
 }
 
@@ -150,9 +153,17 @@ enum ReplaySupport {
         return offline
     }
 
+    static func rule(_ value: Any?) throws -> MatchLength? {
+        guard let value else { return nil }
+        guard let name = value as? String, let length = MatchLength(rawValue: name) else {
+            throw MCPToolError.invalidParameter("length", expected: "east 或 south")
+        }
+        return length
+    }
+
     @MainActor
     static func run(events: [[String: Any]], limit: Int, source: String,
-                    models: LocalModelConfiguration? = nil, viewer: Int? = nil,
+                    models: LocalModelConfiguration? = nil, viewer: Int? = nil, length: MatchLength? = nil,
                     observe: ((Int, BotStatus, [Recommendation]) -> Void)? = nil) async throws -> Any {
         // 舊牌譜允許明確指定缺少的座位，不能覆寫已有的座位。
         guard let startGame = events.first, startGame["type"] as? String == "start_game",
@@ -167,6 +178,15 @@ enum ReplaySupport {
             }
         }
         let is3P = (startGame["is3P"] as? Bool) ?? ((startGame["names"] as? [String])?.count == 3)
+
+        let recorded = try rule(startGame[MJAIEventKey.matchLength])
+        guard recorded == nil || length == nil || length == recorded else {
+            throw MCPToolError.invalidParameter("length", expected: "不可覆寫牌譜已知的賽制")
+        }
+        let resolved = recorded ?? length
+        if resolved == nil, models?.current().modelID(is3P: is3P) != nil {
+            throw MCPToolError.invalidParameter("length", expected: "舊牌譜缺少賽制，請指定 east 或 south")
+        }
 
         // 錄影沒有 oplist：全新空 store，不讀 live 牌局的授權
         let controller = NativeBotController(operations: LiqiOperationStore())
@@ -187,7 +207,8 @@ enum ReplaySupport {
         for (index, event) in events.enumerated() {
             try Task.checkCancellation()
             do {
-                let offline = offlineEvent(event, playerId: playerId)
+                var offline = offlineEvent(event, playerId: playerId)
+                if index == 0 { offline[MJAIEventKey.matchLength] = resolved?.rawValue }
                 let response = try await controller.react(event: offline)
                 try Task.checkCancellation()
                 if MahjongDecisionPoint.isDecision(offline, seat: playerId), !controller.lastRecommendations.isEmpty {
@@ -196,12 +217,19 @@ enum ReplaySupport {
                 guard let response else { continue }
                 totalDecisions += 1
                 if decisions.count < limit {
-                    decisions.append([
-                        "index": index,
-                        "event": event["type"] as? String ?? "?",
-                        "engine": controller.botState.modelName,
-                        "action": response
-                    ])
+                    let status = controller.botState
+                    var step: [String: Any] = [
+                        "index": index, "event": event["type"] as? String ?? "?",
+                        "engine": status.inference?.name ?? status.modelName, "action": response
+                    ]
+                    if case .local(let result) = status.inference {
+                        step["modelID"] = result.info.modelID
+                        step["version"] = result.info.version
+                        step["source"] = result.info.source.name
+                        step["requestedHardware"] = result.requested.rawValue
+                        step["configuredHardware"] = result.configured.rawValue
+                    }
+                    decisions.append(step)
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -226,6 +254,7 @@ enum ReplaySupport {
             "note": "純離線重跑，沒有送出任何 Liqi 請求。"
                 + "決策是模型對錄影中該局面的回應，可與當時的實際送出比對。"
         ]
+        if let resolved { result["length"] = resolved.rawValue }
         if is3P { result["sanmaAuthorization"] = "unavailable_no_oplist_in_recording" }
         return result
     }

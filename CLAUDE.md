@@ -41,13 +41,13 @@ curl -X POST http://127.0.0.1:8765/js \
 
 | Property | Current value |
 |----------|---------------|
-| App version | 2.21.0（`MARKETING_VERSION`；MCP `serverInfo.version`／`get_status.appVersion`／Debug 首頁都讀 `NakiAppVersion` 這一份） |
+| App version | 2.22.0（`MARKETING_VERSION`；MCP `serverInfo.version`／`get_status.appVersion`／Debug 首頁都讀 `NakiAppVersion` 這一份） |
 | macOS target | 26.0 |
 | iOS target | 17.0 |
 | Swift | 5.0 project setting |
 | Web client | Unity WebGL `chs_t-WebGL-release-4.0.45(45)`（2026-08-01 live） |
 | 內建 AI package | MortalSwift 0.6.0／`da7238c…`（含 AkagiSanma 三麻引擎；由已提交的 `Package.resolved` 釘住） |
-| 按需下載 AI package | MiaiCoreML 0.1.1／`8182b52…`。三麻 3p，四麻 4p、4p-H，各一份 FP32。清單與權重由獨立專案分發 |
+| 按需下載 AI package | MiaiCoreML 0.2.0／`92e6b94…`。三麻 3p，四麻 4p、4p-H，各一份 FP32。清單與權重由獨立專案分發 |
 | 預設模式 | **新安裝預設 `.auto`（自動送出）**（`AutoPlayModeStore.defaultMode`；2026-10-12 用戶裁決 U3 維持現狀）。Legacy path 不支援自動送出，會收斂成 `.recommend` |
 | Debug／MCP | loopback port 8765，same process／same port |
 | 設定介面 | macOS 是 `Settings` scene 的獨立設定視窗（主視窗工具列的齒輪 `SettingsLink`），四個分頁：一般／連線／AI／開發者；iOS 是單頁捲動的四段，「開發者」預設折疊。分頁歸屬只在 `AdvancedSettingsSheet` 的 `SettingsTab`／`page(_:)` 定義；`/debug/ui` 的 `showAdvancedSettings` 在 macOS 回報設定視窗實際可見，`/screenshot?window=settings` 截設定視窗（背景透明、深色模式文字為白色，檢視時疊深色底） |

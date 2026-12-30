@@ -24,6 +24,9 @@ nonisolated enum MJAIEventKey {
     /// 產生這個 event 的那批 oplist 的 sequence（`UInt64`）。
     /// 讓「推薦」能綁定「它所根據的那批決策機會」，避免用舊推薦回應新 oplist。
     static let oplistSequence = "__nakiOplistSequence"
+    static let matchLength = "__nakiMatchLength"
+    static let temporaryLength = "__nakiTemporaryLength"
+    static let invalidLength = "__nakiInvalidLength"
     static let resumesGame = "__nakiResumesGame"
     /// 純快照的副露已從手牌扣除，也沒有當時的操作權與完整牌序。
     static let fromSnapshot = "__nakiFromSnapshot"
@@ -142,7 +145,10 @@ class MajsoulBridge {
         let seat: Int
         let is3P: Bool
     }
-    private var activeGame: GameIdentity?
+    private var activeGame: GameIdentity? {
+        didSet { if oldValue != activeGame { activeLength = nil } }
+    }
+    private var activeLength: MatchLength?
 
     /// 本局的 start_kyoku 被 blocking fault 擋下。
     ///
@@ -418,6 +424,17 @@ class MajsoulBridge {
                         activeGame = game
                     } else {
                         activeGame = nil
+                    }
+                    let rules = AuthGameRules(mode: msgData["gameMode"] as? Int,
+                                              modeID: msgData["rankedModeID"] as? Int)
+                    let resumed = opening[MJAIEventKey.resumesGame] as? Bool == true
+                    let reported = rules.length(is3P: is3P)
+                    let missing = rules.mode == nil && rules.modeID == nil && msgData["invalidGameRules"] == nil
+                    if !resumed || !missing { activeLength = reported }
+                    if let activeLength {
+                        opening[MJAIEventKey.matchLength] = activeLength.rawValue
+                    } else if resumed && !missing {
+                        opening[MJAIEventKey.invalidLength] = true
                     }
                     // 和排隊請求同在解析端依序處理。若等 FIFO 消費時才回填，可能寫入下一筆排隊。
                     if opening[MJAIEventKey.resumesGame] as? Bool == true {

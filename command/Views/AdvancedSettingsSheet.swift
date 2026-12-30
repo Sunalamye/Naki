@@ -105,7 +105,9 @@ struct AdvancedSettingsSheet: View {
     private var cloudModels: [CloudModelInfo]? { cloudPhase.models }
     /// 雀魂連線的 Header 草稿；只經「套用並重新載入」寫回設定
     @State private var headerRows: [MajsoulConnectionSettingsBox.HeaderRow] = []
-#if os(iOS)
+#if os(macOS)
+    @State private var selectedTab: SettingsTab = .general
+#else
     @State private var developerExpanded = false
 #endif
 
@@ -165,12 +167,17 @@ struct AdvancedSettingsSheet: View {
 #if os(macOS)
     /// 分頁由系統畫成視窗 toolbar，標題列跟著選取的分頁；沒有完成鈕，以視窗關閉為準。
     private var macOSSettingsContent: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             ForEach(SettingsTab.allCases) { tab in
                 ScrollView {
-                    page(tab).padding()
+                    // TabView builds hidden tabs. Only materialize the Keychain
+                    // binding when the user opens the developer page.
+                    if tab != .developer || selectedTab == .developer {
+                        page(tab).padding()
+                    }
                 }
                 .tabItem { Label(tab.title, systemImage: tab.systemImage) }
+                .tag(tab)
             }
         }
         // a11y: fixed window size; large Dynamic Type scrolls inside each page
@@ -318,7 +325,12 @@ struct AdvancedSettingsSheet: View {
     private var cloudEffectiveStateRow: some View {
         let missing = naki.settings.cloudConfig.missingRequirementKeys
 
-        if missing.isEmpty {
+        if !naki.settings.cloudInferenceEnabled {
+            Label("雲端推論已關閉", systemImage: "icloud.slash")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("cloud-effective-state")
+        } else if missing.isEmpty {
             Label("雲端推論已生效——對局中會以雲端決策為準", systemImage: "checkmark.circle.fill")
                 .font(.caption)
                 .foregroundStyle(PanelLayout.success)

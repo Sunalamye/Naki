@@ -5,7 +5,6 @@ import MiaiCoreML
 nonisolated struct LocalModelChoice: Codable, Equatable, Sendable {
     private(set) var sanma: String?
     private(set) var yonma: String?
-    var eastOnly = false
 
     func modelID(is3P: Bool) -> String? { is3P ? sanma : yonma }
 
@@ -34,6 +33,10 @@ nonisolated struct LocalModelChoice: Codable, Equatable, Sendable {
     }
 
     func save(to defaults: UserDefaults) {
+        if sanma == nil && yonma == nil {
+            defaults.removeObject(forKey: Self.key)
+            return
+        }
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
     }
 }
@@ -67,9 +70,73 @@ struct LocalModelConfiguration {
     }
 }
 
+/// Details are captured after the prediction, including runtime fallback.
+nonisolated struct LoadedModel: Equatable, Sendable {
+    let info: MiaiModelInfo
+    let requested: MiaiHardware
+    let configured: MiaiHardware
+    var cpuFallback: Bool { requested != configured && configured == .cpuOnly }
+
+    init(info: MiaiModelInfo, requested: MiaiHardware, configured: MiaiHardware) {
+        self.info = info
+        self.requested = requested
+        self.configured = configured
+    }
+
+    init(_ model: MiaiModel) {
+        self.init(info: model.descriptor.info, requested: model.requestedHardware,
+                  configured: model.configuredHardware)
+    }
+
+    /// The two built-in engines expose a package version, not an upstream weight version.
+    static func builtin(is3P: Bool) -> Self {
+        let version = "0.6.0"
+        let name = is3P ? "AkagiSanma" : "Mortal"
+        let hardware: MiaiHardware = is3P ? .cpuOnly : .all
+        let origin = URL(string: "https://github.com/Sunalamye/MortalSwift/tree/v" + version)!
+        let info = MiaiModelInfo(modelID: is3P ? "akagi-sanma-bc" : "mortal", displayName: name,
+            version: "MortalSwift " + version, players: is3P ? 3 : 4, source: .init(name: "MortalSwift", url: origin))
+        return Self(info: info, requested: hardware, configured: hardware)
+    }
+}
+
 nonisolated enum LocalAnalysisState: Equatable, Sendable {
+    /// A standby engine can exist before any round has chosen its actual model.
+    case waitingForRound
     case bundled
-    case active(String, cpuFallback: Bool)
+    case active(LoadedModel)
+    case needsLength(String)
     case unavailable(String)
     case snapshot(String)
+
+    var downloaded: LoadedModel? {
+        if case .active(let model) = self { return model }
+        return nil
+    }
+}
+
+nonisolated enum InferenceOrigin: Equatable, Sendable {
+    case local(LoadedModel)
+    case cloud(model: String, host: String?)
+
+    var name: String {
+        switch self {
+        case .local(let model): return model.info.displayName
+        case .cloud(let name, _): return name
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .local(let model): return model.info.title
+        case .cloud(let name, _): return name
+        }
+    }
+
+    static func capture(source: String, host: String?, loaded: LoadedModel?) -> Self? {
+        if source.hasPrefix(DecisionSource.cloudPrefix) {
+            return .cloud(model: String(source.dropFirst(DecisionSource.cloudPrefix.count)), host: host)
+        }
+        return loaded.map(Self.local)
+    }
 }

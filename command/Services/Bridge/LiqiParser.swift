@@ -975,6 +975,13 @@ class LiqiParser {
         }
 
         if playersValid && !players.isEmpty { result["players"] = players }
+        do {
+            let rules = try AuthGameRules.decode(blocks)
+            result["gameMode"] = rules.mode
+            result["rankedModeID"] = rules.modeID
+        } catch {
+            result["invalidGameRules"] = true
+        }
 
         // seatList 的來源要**標在結果裡**：field 3 是 schema 說的權威來源（exact）；
         // 拿 players 的順序頂替只是「通常也對」（heuristic）。舊版兩者都寫進同一個

@@ -82,7 +82,9 @@ final class GameStoreTests: XCTestCase {
         XCTAssertTrue(store.botStatus.canDiscard)
         XCTAssertTrue(store.botStatus.canRiichi)
         XCTAssertFalse(store.botStatus.canAgari)
-        XCTAssertEqual(store.botStatus.modelName, "mortal", "只有四麻模型，標籤不得造假")
+        XCTAssertEqual(store.botStatus.modelName, "", "操作授權不代表本機模型已載入")
+        XCTAssertNil(store.botStatus.loadedModel)
+        XCTAssertNil(store.botStatus.inference)
     }
 
     // MARK: - 導出值

@@ -23,6 +23,21 @@ final class UITestIsolationTests: XCTestCase {
         XCTAssertEqual(SettingsStore.resolveSuiteName(environment: env), "naki.tests.host")
     }
 
+    func testIsolatedTestRunCannotSelectRealDomains() {
+        let id = UUID().uuidString
+        XCTAssertNil(SettingsStore.resolveSuiteName(environment: ["NAKI_TEST_RUN_ID": id]))
+        var env = ["XCTestConfigurationFilePath": "/test", "NAKI_TEST_RUN_ID": id.lowercased()]
+        #if DEBUG
+        XCTAssertEqual(SettingsStore.resolveSuiteName(environment: env), "naki.tests.host." + id)
+        #else
+        XCTAssertEqual(SettingsStore.resolveSuiteName(environment: env), "naki.tests.host")
+        #endif
+        for invalid in ["", "/tmp/other", "naki.tests.ui", "org.39c154f25912233a.akagi"] {
+            env["NAKI_TEST_RUN_ID"] = invalid
+            XCTAssertEqual(SettingsStore.resolveSuiteName(environment: env), "naki.tests.host")
+        }
+    }
+
     func testSuiteWithoutTestPrefixFallsBack() {
         #if DEBUG
         for name in ["/tmp/x", "org.39c154f25912233a.akagi", ""] {

@@ -5,8 +5,13 @@ import XCTest
 @MainActor
 final class ModelNameProducerTests: XCTestCase {
 
-    func testBundledFourPlayerName() {
-        XCTAssertEqual(NativeBotController().botState.modelName, BotStatus.bundledModelName)
+    func testBundledFourPlayerName() throws {
+        let bot = NativeBotController()
+        XCTAssertEqual(bot.botState.modelName, "")
+        XCTAssertNil(bot.botState.loadedModel)
+        try bot.createBot(playerId: 0)
+        XCTAssertEqual(bot.botState.modelName, BotStatus.bundledModelName)
+        XCTAssertEqual(bot.botState.loadedModel, .builtin(is3P: false))
     }
 
     func testAkagiSanmaIdentityName() throws {

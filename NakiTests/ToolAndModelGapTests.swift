@@ -195,7 +195,9 @@ final class ToolAndModelGapTests: XCTestCase {
         XCTAssertEqual(key(status("cloud+akagi-sanma-bc", is3P: true, source: "cloud:m").modelDisplayKey), "雲端推論 (3P)")
         XCTAssertEqual(key(status("mortal", is3P: true, source: "local-akagi3p").modelDisplayKey), "Mortal (4P)")
         XCTAssertTrue(key(status("mortal", is3P: true, source: "local").modelDisplayKey).hasSuffix("⚠️ 三麻無專用模型"))
-        XCTAssertEqual(key(status("mortal", is3P: true, source: "cloud:m").modelDisplayKey), "Mortal (4P)")
+        XCTAssertEqual(key(status("mortal", is3P: true, source: "cloud:m").modelDisplayKey), "雲端推論 (3P)",
+                       "有雲端結果時要顯示這一手的來源")
+        XCTAssertEqual(key(status("mortal", is3P: false, source: "cloud:m").modelDisplayKey), "雲端推論 (4P)")
     }
 
     // MARK: - 設定持久化

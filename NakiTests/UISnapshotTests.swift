@@ -49,6 +49,49 @@ final class UISnapshotTests: XCTestCase {
         assertSnapshot(DecisionSidebar(compact: true), env: env, name: "DecisionSidebar_compact", size: CGSize(width: 220, height: 560))
     }
 
+    func testCountdownHeadingInRegularAndNarrowSidebars() throws {
+        let env = environment { store, _, _ in Self.inGame(store) }
+        let model = env.store
+        model.autoPlayMode = .auto
+        let snapshot = AutoPlayCountdown(id: UUID(), sequence: 52, action: .discard,
+            tile: "8p", duration: 3.5, start: .now.advanced(by: .seconds(30)))
+        for width in [220, 314, 380, 480] {
+            let compact = width == 220
+            let size = CGSize(width: width, height: 590)
+            for scheme in [ColorScheme.dark, .light] {
+                func image() throws -> CGImage {
+                    let screen = try XCTUnwrap(render(DecisionSidebar(compact: compact),
+                                                      env: env, size: size, scheme: scheme))
+                    XCTAssertEqual(screen.width, width * 2)
+                    XCTAssertEqual(screen.height, 1180)
+                    return screen
+                }
+                model.awaitingPlayer = false
+                model.autoPlayCountdown = nil
+                let idle = try image()
+                model.autoPlayCountdown = snapshot
+                let waiting = try image()
+                // The header, summary and action badges remain in place. The
+                // countdown and its cancelled state belong to the heading below.
+                let top = (compact ? 120 : 150) * 2
+                func band(_ image: CGImage, _ y: Int, _ height: Int) throws -> CGImage {
+                    try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: y, width: image.width, height: height)))
+                }
+                let summary = try band(idle, 0, top)
+                let title = try band(idle, top, 110)
+                XCTAssertTrue(try PixelDiff.compare(band(waiting, 0, top), summary).withinThreshold)
+                XCTAssertGreaterThan(try PixelDiff.compare(band(waiting, top, 110), title).differing, 240)
+                model.autoPlayCountdown = nil
+                model.awaitingPlayer = true
+                let stopped = try image()
+                XCTAssertTrue(try PixelDiff.compare(band(stopped, 0, top), summary).withinThreshold)
+                XCTAssertGreaterThan(try PixelDiff.compare(band(stopped, top, 110), title).differing, 120)
+                model.awaitingPlayer = false
+                XCTAssertTrue(try PixelDiff.compare(image(), idle).withinThreshold)
+            }
+        }
+    }
+
     func testDecisionCard() {
         let env = environment()
         let size = CGSize(width: Self.cardWidth, height: 120)
@@ -207,6 +250,7 @@ final class UISnapshotTests: XCTestCase {
         store.gameState = state
         var bot = BotStatus()
         bot.isActive = true
+        bot.modelName = BotStatus.bundledModelName
         bot.playerId = 1
         bot.canDiscard = true
         bot.canRiichi = true

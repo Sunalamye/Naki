@@ -1020,6 +1020,8 @@ struct NakiActions {
   var startFullAuto: StartFullAutoAction
   /// 刪除原生 Bot
   var deleteBot: DeleteBotAction
+  var cancelAutoPlay: @MainActor @Sendable (UUID) -> Void
+  var specifyLength: @MainActor @Sendable (MatchLength, UUID) async -> Void
   /// 啟動／停止 MCP Server
   var toggleDebugServer: ToggleDebugServerAction
   /// 重新載入雀魂頁面
@@ -1068,6 +1070,8 @@ extension NakiActions {
     self.setAutoPlayMode = SetAutoPlayModeAction()
     self.startFullAuto = StartFullAutoAction()
     self.deleteBot = DeleteBotAction()
+    self.cancelAutoPlay = { _ in }
+    self.specifyLength = { _, _ in }
     self.toggleDebugServer = ToggleDebugServerAction()
     self.reloadPage = ReloadPageAction()
     self.switchServer = SwitchServerAction()

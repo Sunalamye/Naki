@@ -33,7 +33,7 @@ final class CloudBot: MahjongBot {
 
     /// 本地引擎：閘門＋fallback，永遠先於雲端收到每一個事件。
     ///
-    /// 三麻的本地引擎是 `AkagiSanmaBot`；只有它建構失敗時才為 nil（D23 退路）。
+    /// 三麻可使用 AkagiSanma 或 Miai。兩者皆不可用時，由 availableLocal 回報 nil。
     /// nil 時決策點改由**伺服器 oplist 驅動**（事件上的 `MJAIEventKey.oplistSequence`
     /// 標記，每批授權恰問一次雲端），雲端失敗＝這一手沒有推薦（誠實留空）。
     private let local: (any MahjongBot)?

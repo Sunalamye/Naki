@@ -171,7 +171,7 @@ enum AutoPlayActionExecutor {
         }
 
         // ② 送出，並依 awaitResponseMs / echoTimeoutMs 決定驗到第幾層
-        let attempt = snapshot.flatMap { store.beginAttempt($0.sequence) }
+        let attempt = snapshot.flatMap { store.beginAttempt($0.sequence, automatic: true) }
         guard snapshot == nil || attempt != nil else { return nil }
         let result = await sendAndVerify(action: action, spec: spec, expected: expected,
                                          sender: sender, awaitResponseMs: awaitResponseMs,

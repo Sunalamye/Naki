@@ -203,10 +203,16 @@ final class NakiWebCoordinator {
             guard !is3P || playerId < 3 else { return }
             var opening = event
             let resume = opening.removeValue(forKey: MJAIEventKey.resumesGame) as? Bool == true
+            let invalid = opening.removeValue(forKey: MJAIEventKey.invalidLength) as? Bool == true
             if resume, eventStream.isGameInProgress,
                eventStream.getPlayerId() == playerId, eventStream.getIs3P() == is3P {
                 eventStream.expectRestoredRound()
-                if !alreadyReplayed || !eventStream.hasActiveConsumer {
+                var changed = false
+                let rule = MatchLength.read(opening)
+                if let scope = eventStream.matchScope, invalid || rule != nil {
+                    changed = eventStream.setMatchLength(rule, for: scope, temporary: false)
+                }
+                if changed || !alreadyReplayed || !eventStream.hasActiveConsumer {
                     await resyncBot()
                 }
                 return
@@ -214,6 +220,7 @@ final class NakiWebCoordinator {
             observer?.sessionDidChange()
 
             eventStream.startNewGame()
+            store.matchScope = eventStream.matchScope
             eventStream.emit(opening)
             deleteBot()
 
@@ -232,6 +239,7 @@ final class NakiWebCoordinator {
             observer?.gameDidEnd()   // 終局：取消任何待送的 confirmNewRound
             eventStream.emit(event)
             eventStream.endGame()
+            store.matchScope = nil
             deleteBot()   // 手牌／推薦／botStatus 一併清空
             store.statusMessage = L10n.text("遊戲結束")
 
@@ -281,6 +289,12 @@ final class NakiWebCoordinator {
     /// 重新同步 Bot（WebSocket 重連時使用）。
     ///
     /// 會用 EventStream 重放歷史事件，讓新 Bot 恢復到當前遊戲狀態。
+    func specifyLength(_ length: MatchLength, for scope: UUID) async {
+        guard store.isConnected, bot.isInitialized,
+              eventStream.setMatchLength(length, for: scope, temporary: true) else { return }
+        await resyncBot()
+    }
+
     func resyncBot() async {
         guard let playerId = eventStream.getPlayerId() else {
             bridgeLog("[協調器] 無法重新同步: 歷史記錄中找不到 playerId")
@@ -322,6 +336,7 @@ extension NakiWebCoordinator: WebNavigationLifecycle {
         observer?.sessionDidChange()
         ObservedMatchSids.shared.cancelAwaitingGameKind()  // 重載後排隊作廢；留著會把下一局友人房的人數標到該 sid
         eventStream.endGame()
+        store.matchScope = nil
         deleteBot()   // 手牌／推薦／botStatus 一併清空
         store.isConnected = false
         bridgeLog("[協調器] 導覽開始時完整重置 (包含 EventStream)")

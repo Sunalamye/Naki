@@ -50,6 +50,8 @@ final class GameStore {
 
     /// Bot 狀態（是否活著、模型、座位、七個可用動作旗標）
     var botStatus = BotStatus()
+    /// Used only to bind a one-game rule override to the live game that prompted it.
+    var matchScope: UUID?
 
     /// AI 推薦（機率由高到低）
     var recommendations: [Recommendation] = []
@@ -91,6 +93,22 @@ final class GameStore {
     /// （推論層）——推論照跑它就照亮。結果是「一手都沒送出、畫面顯示運行中」。
     /// 這個欄位是那件事唯一能上畫面的路。
     var autoPlayStall: AutoPlayStall?
+    var autoPlayCountdown: AutoPlayCountdown?
+    @ObservationIgnored private var cancellationNotice: String?
+    var awaitingPlayer = false {
+        didSet {
+            guard oldValue != awaitingPlayer else { return }
+            if awaitingPlayer {
+                let message = L10n.text("已取消本次自動操作，請手動操作。")
+                cancellationNotice = message
+                statusMessage = message
+            } else {
+                // 只收回當時寫入的提示，不覆蓋等待期間的斷線或錯誤訊息。
+                if statusMessage == cancellationNotice { statusMessage = "" }
+                cancellationNotice = nil
+            }
+        }
+    }
 
     /// 本次推薦發布時，頁面高亮插件交給渲染器的牌種。不含調暗的背景牌。
     /// 多種牌一起標記時沒有唯一目標，呼叫者須讀完整清單。
@@ -196,6 +214,7 @@ final class GameStore {
         // 原樣抄過來，不要在這裡覆寫 `isActive`——寫死 true 會讓 `/bot/status`
         // 在 bot 已經被刪掉之後還說它活著。
         botStatus = controller.botState
+        awaitingPlayer = controller.awaitingPlayer
         tehaiTiles = controller.tehaiMjai
         tsumoTile = controller.lastTsumo
         recommendations = controller.lastRecommendations
@@ -219,6 +238,8 @@ final class GameStore {
         tsumoTile = nil
         invalidateHighlight()
         autoPlayStall = nil
+        autoPlayCountdown = nil
+        awaitingPlayer = false
         botFailure = nil
     }
 }

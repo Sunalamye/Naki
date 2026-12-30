@@ -20,7 +20,7 @@ private actor MiaiRound {
         self.eastOnly = eastOnly
     }
 
-    func consume(_ event: Data) throws -> (MiaiDecision?, Bool) {
+    func consume(_ event: Data) throws -> (MiaiDecision?, LoadedModel) {
         try Task.checkCancellation()
         if stream == nil {
             let loaded = try store.open(modelID: modelID)
@@ -34,7 +34,7 @@ private actor MiaiRound {
         }
         guard let stream, let model else { throw ReplayError.invalidSession }
         let frame = try stream.consume(event)
-        return (frame?.decision, model.fellBackToCPU)
+        return (frame?.decision, LoadedModel(model))
     }
 }
 
@@ -49,10 +49,11 @@ final class MiaiBot: MahjongBot {
     private var round: MiaiRound?
     private var revision: UInt64 = 0
     private var requested: String?
+    private(set) var length: MatchLength?
     private var healthy = true
-    private typealias Output = (MiaiDecision?, Bool)
+    private typealias Output = (MiaiDecision?, LoadedModel)
     private var pending: Task<Output, Error>?
-    private(set) var state = LocalAnalysisState.bundled
+    private(set) var state = LocalAnalysisState.waitingForRound
 
     init(bundled: (any MahjongBot)?, config: LocalModelConfiguration, seat: Int, is3P: Bool) {
         self.bundled = bundled
@@ -63,15 +64,16 @@ final class MiaiBot: MahjongBot {
 
     var hasLocalEngine: Bool {
         if case .active = state { return true }
-        return bundled != nil
+        return bundled != nil && healthy
     }
 
     var identity: BotIdentity {
-        guard case .active(let name, _) = state else {
+        guard case .active(let loaded) = state else {
             return bundled?.identity ?? BotIdentity(name: BotStatus.cloudOnlyModelName,
                 displayName: "本機引擎無法使用", supports3P: false, isLocal: true)
         }
-        return BotIdentity(name: "miai-" + name, displayName: "Miai " + name, supports3P: is3P, isLocal: true)
+        return BotIdentity(name: "miai-" + loaded.info.modelID, displayName: loaded.info.displayName,
+                           supports3P: is3P, isLocal: true)
     }
 
     private func close() {
@@ -89,7 +91,8 @@ final class MiaiBot: MahjongBot {
     func reset() {
         close()
         requested = nil
-        state = .bundled
+        length = nil
+        state = .waitingForRound
         healthy = true
         bundled?.reset()
     }
@@ -99,18 +102,24 @@ final class MiaiBot: MahjongBot {
         if kind == "start_game" || kind == "end_game" || kind == "end_kyoku" {
             close()
             requested = nil
-            state = .bundled
+            if kind == "start_game" { length = MatchLength.read(event) }
+            if kind == "end_game" { length = nil }
+            state = .waitingForRound
             return nil
         }
         if kind == "start_kyoku" {
             close()
             healthy = true
-            state = .bundled
+            state = .waitingForRound
             let choice = config.current()
             requested = choice.modelID(is3P: is3P)
-            guard let requested else { return nil }
+            guard let requested else { state = .bundled; return nil }
+            guard let length else {
+                state = .needsLength(requested)
+                return nil
+            }
             round = MiaiRound(store: config.store, modelID: requested, players: is3P ? 3 : 4,
-                              seat: seat, eastOnly: choice.eastOnly)
+                              seat: seat, eastOnly: length == .east)
         }
         guard let round, let requested else { return nil }
         if event[MJAIEventKey.fromSnapshot] as? Bool == true || event[MJAIEventKey.snapshotState] != nil ||
@@ -152,15 +161,15 @@ final class MiaiBot: MahjongBot {
             invalidateRound()
             throw CancellationError()
         }
-        if let job, let requested {
+        if let job {
             do {
-                let (decision, fallback) = try await withTaskCancellationHandler {
+                let (decision, loaded) = try await withTaskCancellationHandler {
                     try await job.value
                 } onCancel: { job.cancel() }
                 guard revision == token else { return nil }
                 try Task.checkCancellation()
                 pending = nil
-                state = .active(requested, cpuFallback: fallback)
+                state = .active(loaded)
                 guard let decision, MahjongDecisionPoint.isDecision(last, seat: seat) else { return nil }
                 return try Self.reaction(decision, last: last, seat: seat, is3P: is3P)
             } catch {

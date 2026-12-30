@@ -85,7 +85,8 @@ The interface supports Traditional Chinese, Simplified Chinese, English, Japanes
 
 - **Check the available actions.** Mahjong Soul determines which moves are legal. During automatic play, Naki checks the current options and prioritizes a win when the server allows it.
 - **Compare the choices.** Percentages show how strongly the current model favors each move in this position. They do not measure the relative strength of different models.
-- **Expand the round summary.** Check scores, dora indicators and whether the current recommendation came from a local or cloud model.
+- **Cancel during the countdown.** Next to **Best choice**, check the planned move, time remaining and progress bar. **Cancel** leaves this move to you. Automatic play resumes on the next decision. A tight server deadline can shorten or skip the wait. Sent moves cannot be recalled.
+- **Expand the round summary.** Check scores, dora indicators, game format, the loaded model and version, compute setting and the source of the current suggestion.
 
 Naki displays recommendations in the sidebar. The green tile highlights and hidden names in these older screenshots are now available through [plugins](#plugins).
 
@@ -102,17 +103,16 @@ Naki displays recommendations in the sidebar. The green tile highlights and hidd
 
 Naki offers multiple on-device models through a common inference interface. You can download, choose and manage models independently. Check each model’s source, license and usage guidance on the management screen and follow the rules of your game service.
 
-Go to **Settings → AI → Local models**. The current source includes this feature. The v2.21.0 downloads predate it.
+Under **Settings → AI → Local models**, use the four-player and three-player menus to choose a built-in model or a compatible installed model for each table.
 
 | Table | Default on device | Optional downloads |
 | --- | --- | --- |
 | Four players | Mortal | Miai 4p, 4p-H |
 | Three players | AkagiSanma | Miai 3p |
 
-1. Open **Manage and download models**. Naki displays local entries and checks GitHub for a signed catalog. **Download model** fetches just the file you select, about 46–47 MB.
-2. Once local verification, compilation and a test prediction succeed, choose **Use this model**. The sidebar shows suggestions and their source from the next full hand. Cloud inference still takes priority during play if enabled. Automatic, CPU only and CPU and GPU share the same weights.
-3. Open **Review a game** and choose a recent recording or a complete `.mjai.jsonl` file. Select a seat first if an older recording has no `id`. Reviews use the same local selections and work offline after installation.
-4. Check for updates, repair a download, remove it or switch back to a bundled model. Failed or cancelled updates leave the previous working copy intact.
+1. Open **Manage models**. Naki shows local entries first and checks GitHub for a signed catalog. **Download model** fetches one FP32 file, about 46–47 MB. The manager shows each version, source and license. You can update, cancel a download, download again or remove a model. A failed or cancelled update keeps the previous working version.
+2. After verification, compilation and a test prediction, return to **Local models** to select the model. Miai defaults to automatic device selection. CPU only and CPU and GPU use the same weights. Changes apply at the start of the next full hand or review. If you enable cloud inference, it takes priority during play.
+3. In **Review a game**, select a recent recording or a complete `.mjai.jsonl` file. Naki detects the East-only or South format and saves it in the recording. When the format is unknown or missing in older files, Miai asks you to choose it just for that game. Select a seat first if the file has no `id`. Installed models work offline for reviews.
 
 The creator of [Miai Mahjong by nanomena](https://riichi.miai.moe/) asks players to avoid real-time assistance in online games against other people. See the [fair-play guidance](https://github.com/nanomena/mikiri/releases/tag/v2613) and [Miai Model License 1.0](https://github.com/Sunalamye/MiaiCoreML/blob/main/licenses/MODEL-LICENSE.txt). The [Core ML conversion and downloads](https://github.com/Sunalamye/MiaiCoreML) are maintained separately.
 

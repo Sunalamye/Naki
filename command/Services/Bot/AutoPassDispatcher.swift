@@ -72,7 +72,7 @@ enum AutoPassDispatcher {
                 return .superseded
             }
 
-            guard let attempt = store.beginAttempt(sequence) else { return .superseded }
+            guard let attempt = store.beginAttempt(sequence, automatic: true) else { return .superseded }
             attempts += 1
             let result = await send()
             // 成功回覆只消化原批。等待期間切模式不能把已被受理的過變成可再送。

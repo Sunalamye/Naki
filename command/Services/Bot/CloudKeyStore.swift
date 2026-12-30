@@ -18,9 +18,7 @@ import Security
 
 /// 雲端推論 API key 的唯一持久化入口。
 ///
-/// 型別層級 `nonisolated`：`SettingsStore.cloudAPIKey` 的 stored property 預設值
-/// 在 `nonisolated init()` 的脈絡求值（見該檔 `@Entry` 註解），而 app target 開了
-/// `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`。Security API 本身執行緒安全。
+/// 本機模式不讀取金鑰。只有啟用雲端推論或編輯金鑰時才延遲讀取。
 nonisolated enum CloudKeyStore {
 
     static let service = resolveService(environment: ProcessInfo.processInfo.environment)

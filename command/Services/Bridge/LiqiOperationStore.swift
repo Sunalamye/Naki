@@ -421,12 +421,42 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
         private let id = UUID()
     }
     private var sending: Attempt?
+    private var attemptedSequence: UInt64?
+    private var cancelledSequence: UInt64?
 
-    func beginAttempt(_ sequence: UInt64) -> Attempt? {
+    enum AutomaticState: Equatable {
+        case available, attempted, cancelled, expired
+    }
+
+    private func automaticStateLocked(_ sequence: UInt64) -> AutomaticState {
+        guard snapshot?.sequence == sequence, sequence > handledSequence else { return .expired }
+        if cancelledSequence == sequence { return .cancelled }
+        return attemptedSequence == sequence ? .attempted : .available
+    }
+
+    func automaticState(_ sequence: UInt64) -> AutomaticState {
         lock.lock()
         defer { lock.unlock() }
-        guard sending == nil, snapshot?.sequence == sequence, sequence > handledSequence else { return nil }
+        return automaticStateLocked(sequence)
+    }
+
+    /// Decline Naki's automation, not the game action. The player must still
+    /// be able to act in the game. Never claim to retract a submitted request.
+    func cancelAutomatic(_ sequence: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard automaticStateLocked(sequence) == .available else { return false }
+        cancelledSequence = sequence
+        return true
+    }
+
+    func beginAttempt(_ sequence: UInt64, automatic: Bool = false) -> Attempt? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard sending == nil, snapshot?.sequence == sequence, sequence > handledSequence,
+              !automatic || cancelledSequence != sequence else { return nil }
         let attempt = Attempt(sequence: sequence)
+        attemptedSequence = sequence
         sending = attempt
         return attempt
     }
@@ -576,6 +606,8 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
         snapshot = nil
         sequenceCounter = 0
         handledSequence = 0
+        attemptedSequence = nil
+        cancelledSequence = nil
     }
 
     // MARK: - 測試注入（只在 DEBUG build 存在）

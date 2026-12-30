@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import MiaiCoreML
 import SwiftUI
 import MortalSwift
 
@@ -139,7 +140,7 @@ struct BotStatus: Equatable {
     /// Bot 是否運行中
     var isActive: Bool = false
     /// 模型名稱
-    var modelName: String = Self.bundledModelName
+    var modelName: String = ""
     /// 玩家座位
     var playerId: Int = 0
     /// 是否為三麻
@@ -150,6 +151,22 @@ struct BotStatus: Equatable {
     /// 這裡會如實變回 "local"，UI 與 `/bot/status` 都讀同一份。
     var decisionSource: String = DecisionSource.local
     var localAnalysis = LocalAnalysisState.bundled
+    var matchLength: MatchLength?
+    var inference: InferenceOrigin?
+
+    var loadedModel: LoadedModel? {
+        guard isActive else { return nil }
+        if let downloaded = localAnalysis.downloaded { return downloaded }
+        guard modelName == Self.bundledModelName && !is3P ||
+                is3P && modelName.hasSuffix(Self.akagiSanmaModelName) else { return nil }
+        return .builtin(is3P: is3P)
+    }
+
+    var actualTitle: String? {
+        guard isActive else { return nil }
+        if let inference { return inference.title }
+        return loadedModel?.info.title
+    }
 
     /// 雲端推論啟用中時的目的主機；nil＝純本地。
     /// 非 nil 代表**對局事件（含自家手牌）正在送往這個主機**——
@@ -212,19 +229,21 @@ struct BotStatus: Equatable {
     /// 三麻內建引擎是 Akagi 三麻（雲端優先、本地接手）；bundled 四麻模型不推三麻
     /// （obs 1012×34 對三麻結構性無效），所以三麻若仍落到四麻名稱要標警告。
     var modelDisplayKey: LocalizedStringKey {
-        if case .active(let id, let cpuFallback) = localAnalysis {
-            if isCloudDecision { return is3P ? "雲端推論 (3P)" : "雲端推論 (4P)" }
-            return cpuFallback ? "Miai \(id) · CPU" : "Miai \(id)"
+        if modelName.isEmpty && !isActive { return "尚未入局" }
+        if localAnalysis == .waitingForRound { return "等待下一局" }
+        if isCloudDecision { return is3P ? "雲端推論 (3P)" : "雲端推論 (4P)" }
+        if case .active(let loaded) = localAnalysis {
+            return loaded.cpuFallback ? "\(loaded.info.displayName) · CPU" : "\(loaded.info.displayName)"
         }
         if is3P && modelName.hasSuffix(Self.akagiSanmaModelName) {
             // 雲端啟用時，雲端算的那一手標雲端 3p；其餘是本地 Akagi 三麻（強度如實標示）
-            return isCloudDecision ? "雲端推論 (3P)" : "Akagi 三麻・default strength"
+            return "Akagi 三麻・default strength"
         }
         if case .unavailable = localAnalysis, !is3P && modelName == Self.cloudOnlyModelName {
-            return isCloudDecision ? "雲端推論 (4P)" : "本機引擎無法使用"
+            return "本機引擎無法使用"
         }
         if is3P && modelName == Self.cloudOnlyModelName {
-            return isCloudDecision ? "雲端推論 (3P)" : "雲端推論 (3P) ⚠️ 未生效，無推論"
+            return "雲端推論 (3P) ⚠️ 未生效，無推論"
         }
         let warn = is3P && !isSanmaCapableDecision
         let base = modelName == Self.bundledModelName ? "Mortal (4P)" : modelName

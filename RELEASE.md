@@ -5,10 +5,17 @@
 ## 發布前檢查
 
 - 確認要發布的變更已在 `main`，工作樹與暫存區乾淨。先核對遠端分支及標籤，若有分歧先檢查雙方提交，保留尚未整合的工作。
-- 檢查 `Package.resolved` 鎖定的 MortalSwift 和 MCPKit 提交，確認遠端可取得預期的版本。腳本只列出 MortalSwift 的版本摘要，不能代替核對。
+- 檢查 `Package.resolved` 鎖定的 MortalSwift、MCPKit 和 MiaiCoreML 提交，確認遠端可取得預期的版本。腳本只列出 MortalSwift 的版本摘要，不能代替核對。
 - 需要 Xcode、macOS 與 iOS SDK、可用的 GitHub CLI，以及對目標專案的發布權限。確認此版需要的模型、測試與發行說明均已備妥。
 - 腳本會清空 `build-test`、`build`、`build-ios`、`dist`，並使用固定的 `/tmp/naki_dmg` 和 `/tmp/naki_ipa`。先確定這些路徑沒有待保留資料，也沒有另一份建置或發布在使用。
 - 發布說明檔可放在工作樹以外，避免未追蹤檔案造成前置檢查失敗。版本號用 `X.Y.Z`，不加 `v`。
+
+## 本機模型變更
+
+1. 依 [MiaiCoreML 驗收指南](https://github.com/Sunalamye/MiaiCoreML/blob/v0.2.0/docs/VALIDATION.md) 準備隔離測試目錄、三份已驗證的 FP32 模型與確切套件提交。先跑正常基準及完整異變測試。測試前後都要核對清單、版本與檔案摘要。缺少測試模型時 XCTest 會跳過部分測試，不能當成發行驗收。
+2. 先發布有變更的伴生套件。由 GitHub 重新解析三個套件，核對鎖檔及實際 checkout，不沿用本機映射。若清單有變更，核對正式網址上的簽章、版本和模型契約，逐項下載、安裝並在斷網下重用。模型與 SDK 的標籤獨立。
+3. 在測試 scheme 指定 `NAKI_MIAI_FIXTURE_DIR`、`NAKI_TEST_RUN_ID`（獨立 UUID）、測試用鑰匙圈與暫存家目錄，使用正式依賴跑整套 `NakiTests`。確認無跳過、無失敗，再核對異變證據與最終版本。JavaScript 回歸需同時將 `NAKI_PLUGINS_DIR` 指向 naki-plugins，並將此目錄傳入 `plugin-regression.cjs`。
+4. 正式建置使用原始 scheme。在打包副本中確認 macOS、iOS 套件都保留 Mortal 與 AkagiSanma，且不含 Miai 模型檔、清單或簽署私鑰。比對 DMG、ZIP 和 IPA 內容與 SHA-256，最後才發布主程式。
 
 ## 正式發布
 

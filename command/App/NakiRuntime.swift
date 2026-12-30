@@ -172,9 +172,16 @@ final class NakiRuntime {
     /// `.auto` ⇒ `AutoPlayGate` 第一關就 `.skip(.notAutoMode)`（不記 log、不動作）。
     /// 收斂的權威是模式閘門一處，不是「這條 path 乾脆不啟動引擎」這種第二道 if。
     private func startAutoPlayEngine() {
+        configureAutoPlayEngine(sender: liqiSender).start()
+        startAutoRematchEngine()
+    }
+
+    /// 建立同一組資料和操作回呼，測試時由呼叫端注入不連網的送出器。
+    func configureAutoPlayEngine(sender: LiqiActionSender) -> AutoPlayEngine {
+        if let autoPlayEngine { return autoPlayEngine }
         let engine = AutoPlayEngine(
             store: LiqiOperationStore.shared,
-            sender: liqiSender,
+            sender: sender,
             context: { [weak self] in
                 guard let self else { return .init(mode: .off) }
                 return .init(
@@ -195,12 +202,11 @@ final class NakiRuntime {
             event: { [weak self] message in self?.logAutoPlayEvent(message) },
             // 「自動打牌不動作」上畫面的唯一一條路。其餘所有失敗訊息都只走 log，
             // 而 log 有去重（同一個原因只印一行）——故障越久痕跡越少。
+            onCountdown: { [weak self] value in self?.store.autoPlayCountdown = value },
             onStallChanged: { [weak self] stall in self?.store.autoPlayStall = stall })
 
         autoPlayEngine = engine
-        engine.start()
-
-        startAutoRematchEngine()
+        return engine
     }
 
     /// 「全自動」模式的續局引擎。
@@ -599,6 +605,13 @@ final class NakiRuntime {
                 settings: settings, setMode: SetAutoPlayModeAction(runtime: self),
                 startNow: StartFullAutoNowAction(runtime: self)),
             deleteBot: DeleteBotAction(coordinator: coordinator),
+            cancelAutoPlay: { [weak self] id in
+                guard let self, self.autoPlayEngine?.cancelCountdown(id) == true else { return }
+                self.store.awaitingPlayer = self.coordinator.bot.awaitingPlayer
+            },
+            specifyLength: { [weak coordinator] length, scope in
+                await coordinator?.specifyLength(length, for: scope)
+            },
             toggleDebugServer: ToggleDebugServerAction(runtime: self),
             reloadPage: ReloadPageAction(session: session),
             switchServer: SwitchServerAction(session: session),
@@ -629,7 +642,7 @@ extension NakiRuntime: BotResponseObserving {
             guard let self else { return }
 
             // 推薦寫進 WebView、插件完成同一拍高亮之後，才叫醒自動打牌。
-            // 這樣畫面提示的可見時間就是 action delay，而不是與它競速。
+            // 高亮同步只代表已交付推薦，不能當成遊戲動畫播放完畢。
             await self.session.syncHighlight()
             self.autoPlayEngine?.recommendationsDidChange()
         }

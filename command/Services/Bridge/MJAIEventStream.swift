@@ -18,6 +18,8 @@ class MJAIEventStream {
     /// 事件歷史（當前遊戲的所有事件）
     private var eventHistory: [[String: Any]] = []
     private var awaitingRestoredRound = false
+    private(set) var matchScope: UUID?
+    var matchLength: MatchLength? { eventHistory.first.flatMap(MatchLength.read) }
 
     /// 當前的 continuation（用於發送新事件到 stream）
     private var continuation: AsyncStream<[String: Any]>.Continuation?
@@ -82,6 +84,7 @@ class MJAIEventStream {
         awaitingRestoredRound = false
         eventHistory = []
         isGameInProgress = true
+        matchScope = UUID()
         recorder.startGame()
     }
 
@@ -96,7 +99,21 @@ class MJAIEventStream {
         awaitingRestoredRound = false
         eventHistory = []
         isGameInProgress = false
+        matchScope = nil
         recorder.finishGame()
+    }
+
+    /// Store the rule once, on the game opening. Network identifiers stay in the bridge.
+    @discardableResult
+    func setMatchLength(_ length: MatchLength?, for scope: UUID, temporary: Bool) -> Bool {
+        guard isGameInProgress, matchScope == scope, eventHistory.first?["type"] as? String == "start_game"
+        else { return false }
+        if temporary && (matchLength != nil || length == nil) { return false }
+        let changed = matchLength != length
+        eventHistory[0][MJAIEventKey.matchLength] = length?.rawValue
+        eventHistory[0][MJAIEventKey.temporaryLength] = temporary ? true : nil
+        recorder.updateOpening(length: length, temporary: temporary)
+        return changed
     }
 
     // MARK: - Event Emission

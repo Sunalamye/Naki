@@ -85,6 +85,7 @@
 				Services/Bot/AutoPassDispatcher.swift,
 				Services/Bot/AutoPlayActionExecutor.swift,
 				Services/Bot/AutoPlayDecisionResolver.swift,
+				Services/Bot/AutoPlayCountdown.swift,
 				Services/Bot/AutoPlayEngine.swift,
 				Services/Bot/AutoPlayGate.swift,
 				Services/Bot/AutoPlayMode.swift,
@@ -114,6 +115,7 @@
 				Services/Bridge/LiqiResponseStore.swift,
 				Services/Bridge/LiqiTile.swift,
 				Services/Bridge/MajsoulBridge.swift,
+				Services/Bridge/MatchLength.swift,
 				Services/Bridge/MatchModeTable.swift,
 				Services/Bridge/MJAIEventStream.swift,
 				Services/Bridge/NakiWebCoordinator.swift,
@@ -185,6 +187,7 @@
 				Services/Bot/AutoPassDispatcher.swift,
 				Services/Bot/AutoPlayActionExecutor.swift,
 				Services/Bot/AutoPlayDecisionResolver.swift,
+				Services/Bot/AutoPlayCountdown.swift,
 				Services/Bot/AutoPlayEngine.swift,
 				Services/Bot/AutoPlayGate.swift,
 				Services/Bot/AutoPlayMode.swift,
@@ -214,6 +217,7 @@
 				Services/Bridge/LiqiResponseStore.swift,
 				Services/Bridge/LiqiTile.swift,
 				Services/Bridge/MajsoulBridge.swift,
+				Services/Bridge/MatchLength.swift,
 				Services/Bridge/MatchModeTable.swift,
 				Services/Bridge/MJAIEventStream.swift,
 				Services/Bridge/NakiWebCoordinator.swift,
@@ -904,7 +908,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = org.39c154f25912233a.akagi;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -936,7 +940,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = org.39c154f25912233a.akagi;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -969,7 +973,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.39c154f25912233am.Naki-M";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1003,7 +1007,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.39c154f25912233am.Naki-M";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1027,7 +1031,7 @@
 				DEVELOPMENT_TEAM = YRJZ6WG9VC;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.39c154f25912233am.Naki-MTests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1050,7 +1054,7 @@
 				DEVELOPMENT_TEAM = YRJZ6WG9VC;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.39c154f25912233am.Naki-MTests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1073,7 +1077,7 @@
 				DEVELOPMENT_TEAM = YRJZ6WG9VC;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.39c154f25912233am.Naki-MUITests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1095,7 +1099,7 @@
 				DEVELOPMENT_TEAM = YRJZ6WG9VC;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.39c154f25912233am.Naki-MUITests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1119,7 +1123,7 @@
 				DEVELOPMENT_TEAM = YRJZ6WG9VC;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = org.39c154f25912233a.akagiTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -1138,7 +1142,7 @@
 				DEVELOPMENT_TEAM = YRJZ6WG9VC;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = org.39c154f25912233a.akagiTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -1156,7 +1160,7 @@
 				DEVELOPMENT_TEAM = YRJZ6WG9VC;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = org.39c154f25912233a.akagiUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -1174,7 +1178,7 @@
 				DEVELOPMENT_TEAM = YRJZ6WG9VC;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 2.21.0;
+				MARKETING_VERSION = 2.22.0;
 				PRODUCT_BUNDLE_IDENTIFIER = org.39c154f25912233a.akagiUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -1258,7 +1262,7 @@
 			repositoryURL = "https://github.com/Sunalamye/MiaiCoreML";
 			requirement = {
 				kind = exactVersion;
-				version = 0.1.1;
+				version = 0.2.0;
 			};
 		};
 		EC3077AE2EDC6A1600216E0C /* XCRemoteSwiftPackageReference "MortalSwift" */ = {

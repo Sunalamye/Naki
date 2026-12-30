@@ -233,7 +233,8 @@ final class AutoPlayEngine {
         /// 「成功清 pending／失敗保留」在單測裡不必碰 `LiqiResponseStore` 單例。
         var confirmSend: (() async -> LiqiToolSendOutcome)?
 
-        static let live = Timing(actionEchoTimeoutMs: 700, failureBackoff: 2)
+        var waitPolicy: AutoPlayWaitPolicy?
+        static let live = Timing(actionEchoTimeoutMs: 700, failureBackoff: 2, waitPolicy: .init())
     }
 
     // MARK: - 依賴
@@ -279,7 +280,11 @@ final class AutoPlayEngine {
     private var activeDelay: Task<Void, Never>?
 
     /// 待處理的手動觸發（`requestManualTrigger`，唯一呼叫端是 `NakiRuntime.triggerAutoPlayNow`）
-    private var pendingManual: TimeInterval?
+    private var pendingManual: (sequence: UInt64, delay: TimeInterval)?
+    private let onCountdown: (AutoPlayCountdown?) -> Void
+    private(set) var countdown: AutoPlayCountdown? {
+        didSet { if countdown != oldValue { onCountdown(countdown) } }
+    }
 
     /// 每局只有一份確認預算。相同局末重送不能覆寫 ACK 或重啟已用盡的預算。
     private struct Confirmation {
@@ -323,6 +328,7 @@ final class AutoPlayEngine {
          context: @escaping () -> Context,
          log: @escaping (String) -> Void = { _ in },
          event: @escaping (String) -> Void = { _ in },
+         onCountdown: @escaping (AutoPlayCountdown?) -> Void = { _ in },
          onStallChanged: @escaping (AutoPlayStall?) -> Void = { _ in }) {
         self.store = store
         self.sender = sender
@@ -331,6 +337,7 @@ final class AutoPlayEngine {
         self.context = context
         self.log = log
         self.event = event
+        self.onCountdown = onCountdown
         self.onStallChanged = onStallChanged
     }
 
@@ -389,14 +396,32 @@ final class AutoPlayEngine {
         if wakeImmediately { wake() }
     }
 
-    /// 手動觸發（MCP `bot_trigger`、模式切到自動時的立即送出）
+    /// 送出端取得本手的操作權之前才可取消。過期按鈕不能取消下一個倒數。
+    @discardableResult
+    func cancelCountdown(_ id: UUID) -> Bool {
+        guard let current = countdown, current.id == id,
+              case .waiting(let waitingID, _) = state, waitingID == id else { return false }
+        guard store.cancelAutomatic(current.sequence) else {
+            countdown = nil
+            return false
+        }
+        invalidateActions()
+        note("已取消本次自動操作 (seq=\(current.sequence))", to: .event)
+        return true
+    }
+
+    /// 手動觸發（MCP `bot_trigger`、模式切到自動時的立即送出）。
     func requestManualTrigger(delay: TimeInterval) {
+        guard let snapshot = store.pending, !confirmPending,
+              store.automaticState(snapshot.sequence) != .cancelled else { return }
+        if case .executing = state { return }
         // 手動觸發可以取代尚未送出的動作，不能略過局末確認的 grace 或中斷傳送。
         if case .waiting = state, !confirmPending {
             executionGeneration &+= 1
             activeDelay?.cancel()
         }
-        pendingManual = delay
+        countdown = nil
+        pendingManual = (snapshot.sequence, delay)
         wake()
     }
 
@@ -428,6 +453,7 @@ final class AutoPlayEngine {
 
     private func invalidateActions() {
         executionGeneration &+= 1
+        countdown = nil
         activeDelay?.cancel()
         pendingManual = nil
         debounce.reset()
@@ -442,9 +468,10 @@ final class AutoPlayEngine {
     }
 
     private func tick() async {
-        if let delay = pendingManual {
+        if let manual = pendingManual {
             pendingManual = nil
-            await runManualCycle(delay: delay)
+            guard store.pending?.sequence == manual.sequence else { return }
+            await runManualCycle(delay: manual.delay)
             return
         }
         if confirmPending {
@@ -485,6 +512,9 @@ final class AutoPlayEngine {
         // 這一份 snapshot 會一路傳到 resolver 與 executor。
         // 舊實作在這裡讀一次、延遲之後再讀一次，兩份可以不是同一批（TOCTOU）。
         let snapshot = store.pending
+        if let snapshot, store.automaticState(snapshot.sequence) == .cancelled {
+            return interrupted(gate: nil)
+        }
 
         // 固定時間短的視窗（段位場 5 秒）容不下整段寬限期；timeFixed 未知（0）時用預設
         let windowSeconds = Double(snapshot?.timeFixed ?? 0) / 1000
@@ -520,7 +550,7 @@ final class AutoPlayEngine {
             return await perform(requested: .hora,
                                  requestedTile: snapshot.contextTile ?? "",
                                  snapshot: snapshot,
-                                 delay: 0,
+                                 delay: wait(for: snapshot, requested: 0, now: now),
                                  gate: gate)
 
         case .sendPass:
@@ -528,7 +558,8 @@ final class AutoPlayEngine {
                 return finish(gate: gate, outcome: .notSent(reason: "no_call_operation"))
             }
             note("⏰ 選項逾時仍無推薦 → 取消 (ops=\(snapshot.rawTypes))", to: .event)
-            return await sendPass(snapshot: snapshot, channel: snapshot.passChannel, gate: gate)
+            return await sendPass(snapshot: snapshot, channel: snapshot.passChannel,
+                                  delay: wait(for: snapshot, requested: 0, now: now), gate: gate)
 
         case .proceed:
             guard let snapshot, let top = ctx.recommendations.first else {
@@ -545,13 +576,14 @@ final class AutoPlayEngine {
             let total = (Double(snapshot.timeFixed) + Double(snapshot.timeAdd)) / 1000
             let elapsed = max(0, now.timeIntervalSince(snapshot.capturedAt))
             // 0 在模型裡表示未知。已過期的已知視窗不能再按未知時限抽樣。
-            let delay = total > 0 && elapsed >= total ? 0 : actionDelay(for: top.actionType,
+            let sampled = total > 0 && elapsed >= total ? 0 : actionDelay(for: top.actionType,
                                     tile: top.displayTile,
                                     // 摸切＝要打的正是這一巡摸到的那張
                                     tsumogiri: ctx.tsumoTile != nil
                                         && ctx.tsumoTile == top.displayTile,
                                     scale: ctx.actionDelayScale,
                                     deadline: max(0, total - elapsed))
+            let delay = wait(for: snapshot, requested: sampled, now: now)
             guard debounce.allows(key: "\(snapshot.sequence)-\(top.actionType.rawValue)-\(top.displayTile)",
                                   isPass: top.actionType == .none,
                                   window: delay + timing.debounceSlack,
@@ -574,19 +606,26 @@ final class AutoPlayEngine {
     /// 手動觸發的一輪：**不經閘門**（閘門掛在輪詢／事件路徑上），
     /// 但三麻 fail-closed、無推薦、無 oplist 三道自己擋。
     @discardableResult
-    func runManualCycle(delay: TimeInterval = 0, now: Date = Date()) async -> AutoPlayCycle {
+    func runManualCycle(delay: TimeInterval = 0, now: Date? = nil) async -> AutoPlayCycle {
         beginCycle()
 
         let ctx = context()
 
         // 這一輪只讀一次 pending，三道檢查與送出用同一份。
         let pending = store.pending
+        guard state == .idle, !confirmPending else {
+            return finish(gate: nil, outcome: .skipped(.actionInFlight))
+        }
+        if let pending, store.automaticState(pending.sequence) == .cancelled {
+            return interrupted(gate: nil)
+        }
+        let delay = pending.map { wait(for: $0, requested: delay, now: now ?? timing.clock(), manual: true) } ?? 0
 
         // 三麻 fail-closed（同 `AutoPlayGate` 規則）。手動觸發不經閘門，
         // 要自己擋一次；三麻引擎的決策放行，伺服器授權的和牌也放行（resolver 會排在推薦之上）。
         guard AutoPlayGate.sanmaAllows(isSanma: ctx.isSanma, sanmaCapableDecision: ctx.sanmaCapableDecision)
                 || pending?.horaOperation != nil else {
-            note("⏭️ 三麻對局：本批推薦不是三麻引擎算的，自動送出停用（雲端 3p 或本地 Akagi 三麻才放行）", to: .log)
+            note("⏭️ 自動送出已停用，這一手需要本機或雲端的三麻引擎提供建議", to: .log)
             return finish(gate: nil, outcome: .notSent(reason: "sanma_unsupported"))
         }
 
@@ -732,13 +771,25 @@ final class AutoPlayEngine {
     ///
     /// 舊實作是一個裸 `UUID?` 加一個 `clearExecutionIfCurrent(_:)`，要求 8 條 return
     /// 路徑各自記得歸零；漏一條就是「1 秒輪詢永久停用」。`defer` 讓它變成語言保證。
-    private func occupy<T>(delay: TimeInterval, sequence: UInt64? = nil, _ body: () async -> T) async -> T {
+    private func occupy<T>(delay: TimeInterval, sequence: UInt64? = nil,
+                           preview: AutoPlayDecision? = nil, _ body: () async -> T) async -> T {
         let id = UUID()
         state = .waiting(id: id, delay: delay)
         defer {
             if state == .executing(id: id) { state = .idle }
         }
-        await sleep(delay, sequence: sequence)
+        if let sequence, delay > 0, case .send(let action, let tile) = preview,
+           store.automaticState(sequence) == .available {
+            countdown = AutoPlayCountdown(id: id, sequence: sequence, action: action,
+                tile: tile, duration: delay, start: .now)
+            note("自動操作等待 seq=\(sequence) action=\(action.rawValue) ms=\(Int(delay * 1000))", to: .event)
+        }
+        if countdown?.id == id, let current = countdown {
+            await sleep(current.remaining(at: .now), sequence: sequence)
+        } else {
+            await sleep(delay, sequence: sequence)
+        }
+        if countdown?.id == id { countdown = nil }
         if state == .waiting(id: id, delay: delay) { state = .executing(id: id) }
         return await body()
     }
@@ -751,8 +802,14 @@ final class AutoPlayEngine {
                          delay: TimeInterval,
                          gate: AutoPlayGate.Decision?) async -> AutoPlayCycle {
         let generation = executionGeneration
-        return await occupy(delay: delay, sequence: snapshot.sequence) {
-            await self.deliver(generation: generation, requested: requested,
+        let ctx = context()
+        let preview = AutoPlayDecisionResolver.resolve(snapshot: snapshot, recommendations: ctx.recommendations,
+            mode: ctx.mode, seat: ctx.seat, isSanma: ctx.isSanma,
+            sanmaCapableDecision: ctx.sanmaCapableDecision,
+            recommendationsOplistSequence: ctx.recommendationsOplistSequence)
+        return await occupy(delay: delay, sequence: snapshot.sequence, preview: preview) {
+            await self.deliver(generation: generation, preview: delay > 0 ? preview : nil,
+                               requested: requested,
                                requestedTile: requestedTile,
                                snapshot: snapshot,
                                gate: gate)
@@ -761,7 +818,7 @@ final class AutoPlayEngine {
 
     /// 送出（含重試）。舊實作是 `executeAutoPlayActionWithRetry` ⇄ `checkAndRetryIfNeeded`
     /// 兩個 async 函式互相遞迴（深度 15）；這裡是一個 while 迴圈。
-    private func deliver(generation: UInt64, requested initialAction: Recommendation.ActionType,
+    private func deliver(generation: UInt64, preview: AutoPlayDecision?, requested initialAction: Recommendation.ActionType,
                          requestedTile initialTile: String,
                          snapshot: LiqiOperationSnapshot,
                          gate: AutoPlayGate.Decision?) async -> AutoPlayCycle {
@@ -810,6 +867,13 @@ final class AutoPlayEngine {
             let tile: String
             switch decision {
             case .send(let resolvedAction, let resolvedTile):
+                if attempt == 1, let preview, preview != decision {
+                    // A recomputation changed what the player was shown. Give the
+                    // replacement its own visible wait rather than silently sending it.
+                    debounce.reset()
+                    wake()
+                    return finish(gate: gate, outcome: .notSent(reason: "decision_changed"))
+                }
                 action = resolvedAction
                 tile = resolvedAction == .none ? "" : (resolvedTile.isEmpty ? requestedTile : resolvedTile)
             case .surfaceOnly(let resolvedAction, _):
@@ -903,9 +967,10 @@ final class AutoPlayEngine {
     /// 送出與收工策略在 `AutoPassDispatcher`：**只有送出成功之後**才消化 oplist。
     private func sendPass(snapshot: LiqiOperationSnapshot,
                           channel: LiqiActionChannel,
+                          delay: TimeInterval,
                           gate: AutoPlayGate.Decision?) async -> AutoPlayCycle {
         let generation = executionGeneration
-        return await occupy(delay: 0) {
+        return await occupy(delay: delay, sequence: snapshot.sequence, preview: .send(action: .none, tile: "")) {
             var lastSendOffline = false
             let outcome = await AutoPassDispatcher.send(
                 sequence: snapshot.sequence,
@@ -946,6 +1011,16 @@ final class AutoPlayEngine {
     }
 
     // MARK: - 參數
+
+    private func wait(for snapshot: LiqiOperationSnapshot, requested: TimeInterval, now: Date,
+                      manual: Bool = false) -> TimeInterval {
+        guard let policy = timing.waitPolicy else { return requested.isFinite ? max(0, requested) : 0 }
+        let delay = policy.duration(for: snapshot, now: now, requested: requested, manual: manual)
+        if delay == 0 && !manual {
+            note("時限保護，略過等待 seq=\(snapshot.sequence)", to: .event)
+        }
+        return delay
+    }
 
     private func actionDelay(for action: Recommendation.ActionType?,
                              tile: String? = nil,

@@ -57,11 +57,18 @@ final class GameRecorder {
         // 只保存重建牌局需要的快照資料，連線當下的操作權與重連訊號不寫入錄影。
         event.removeValue(forKey: MJAIEventKey.oplistSequence)
         event.removeValue(forKey: MJAIEventKey.resumesGame)
+        event.removeValue(forKey: MJAIEventKey.invalidLength)
         if event["type"] as? String == "start_game" {
             // 與雲端上傳同一套佔位名；錄影會被 replay、分享，不留他人暱稱
             event["names"] = KyokuStreamAccumulator.apiEvent(event, is3P: false)["names"]
         }
         buffer.append(event)
+    }
+
+    func updateOpening(length: MatchLength?, temporary: Bool) {
+        guard buffer.first?["type"] as? String == "start_game" else { return }
+        buffer[0][MJAIEventKey.matchLength] = length?.rawValue
+        buffer[0][MJAIEventKey.temporaryLength] = temporary && length != nil ? true : nil
     }
 
     /// 重新收到完整局首時，與歷史一起撤回這一局的舊版本，保留已結束的各局。
@@ -76,7 +83,8 @@ final class GameRecorder {
     func finishGame() -> URL? {
         guard let id = gameId else { return nil }
         defer { gameId = nil; buffer = [] }
-        guard !buffer.isEmpty else { return nil }
+        guard buffer.first?["type"] as? String == "start_game",
+              buffer.last?["type"] as? String == "end_game" else { return nil }
 
         let url = directory.appendingPathComponent("\(id).mjai.jsonl")
         var text = ""

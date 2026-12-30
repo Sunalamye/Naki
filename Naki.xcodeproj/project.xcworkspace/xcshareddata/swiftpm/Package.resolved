@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Sunalamye/MiaiCoreML",
       "state" : {
-        "revision" : "8182b523f29e10fc612d623b40e566b566c38140",
-        "version" : "0.1.1"
+        "revision" : "92e6b943cd1d8c50d568312800cff63565b8ae6c",
+        "version" : "0.2.0"
       }
     },
     {

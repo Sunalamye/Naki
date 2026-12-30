@@ -8,6 +8,7 @@
 
 import Foundation
 import XCTest
+@testable import Naki
 
 private let preferencesDirectory = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Preferences")
@@ -24,7 +25,8 @@ private func removeDomain(_ name: String) {
 
 private final class SuiteSweeper: NSObject, XCTestObservation {
     private let lock = NSLock()
-    private var names: Set<String> = ["naki.tests.host"]
+    private var names: Set<String> = [SettingsStore.resolveSuiteName(environment: ProcessInfo.processInfo.environment)
+        ?? "naki.tests.host"]
 
     func track(_ name: String) {
         lock.lock()

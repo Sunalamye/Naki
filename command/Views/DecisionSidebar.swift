@@ -6,6 +6,8 @@
 //
 
 import SwiftUI
+import MiaiCoreML
+import MortalSwift
 
 // MARK: - Decision Sidebar
 
@@ -34,6 +36,11 @@ struct DecisionSidebar: View {
     private var showsRecommendations: Bool { store.autoPlayMode.showRecommendation }
     private var recommendations: [Recommendation] { store.recommendations }
 
+    private func decisionHeading(_ title: LocalizedStringKey) -> some View {
+        DecisionHeading(title: title, compact: compact, countdown: store.autoPlayCountdown,
+                        cancelled: store.awaitingPlayer)
+    }
+
     /// 次選最多顯示幾個。
     ///
     /// iPhone 橫向的欄位扣掉控制列與狀態訊息只剩約 300pt，三個次選要捲才看得完。
@@ -55,6 +62,13 @@ struct DecisionSidebar: View {
             )
             .padding(.bottom, compact ? PanelLayout.Spacing.s8 : PanelLayout.Spacing.s12)
 
+            if case .needsLength = store.botStatus.localAnalysis, let scope = store.matchScope {
+                MatchLengthPrompt { length in
+                    Task { await naki.actions.specifyLength(length, scope) }
+                }
+                .id(scope)
+            }
+
             DecisionAlerts(botStatus: store.botStatus,
                            autoPlayStall: store.autoPlayStall,
                            compact: compact)
@@ -62,7 +76,7 @@ struct DecisionSidebar: View {
             if !showsRecommendations {
                 RecommendationsDisabledView()
             } else if let top = recommendations.first {
-                SectionLabel("最佳選擇", compact: compact)
+                decisionHeading("最佳選擇")
                 DecisionCard(recommendation: top, compact: compact)
 
                 // 展開細節時「其他選項」讓位：側欄容不下兩者，而次選是可犧牲的
@@ -74,6 +88,8 @@ struct DecisionSidebar: View {
                         OptionList(options: others, maxDisplay: maxOptions, compact: compact)
                     }
                 }
+            } else if store.autoPlayCountdown != nil || store.awaitingPlayer {
+                decisionHeading("自動操作")
             } else {
                 EmptyRecommendationView()
             }
@@ -179,14 +195,14 @@ struct GameSummaryDisclosure: View {
                                 .contentTransition(.numericText(value: Double(myScoreValue ?? 0)))
                                 .animation(PanelLayout.animation(PanelLayout.valueChange, reduceMotion: reduceMotion), value: myScoreValue)
                             Spacer(minLength: PanelLayout.Spacing.s4)
-                            Text(botStatus.modelDisplayKey)
+                            if let name = botStatus.inference?.name ?? botStatus.loadedModel?.info.displayName {
+                                Text(verbatim: name).lineLimit(1)
+                            } else { Text(botStatus.modelDisplayKey) }
                         }
                     } else {
                         Text("未在對局")
                             .foregroundStyle(.secondary)
                         Spacer(minLength: PanelLayout.Spacing.s4)
-                        Text(botStatus.modelDisplayKey)
-                            .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: PanelLayout.Spacing.s4)
                     Image(systemName: "chevron.down")
@@ -259,16 +275,22 @@ struct GameDetailsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PanelLayout.Spacing.s10) {
             if !inGame {
-                Text("目前不在對局中，以下牌局欄位沒有實際資料。")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("等待下一場對局").font(.caption).foregroundStyle(.secondary)
+            } else {
+                gameDetails
             }
+        }
+        .padding(compact ? PanelLayout.Spacing.s10 : PanelLayout.Spacing.s12)
+    }
+
+    @ViewBuilder
+    private var gameDetails: some View {
             group("牌局") {
                 pair("局況", Text("\(Text(gameState.kyokuDisplayKey))・\(gameState.honba) 本場"))
                 pair("供託", Text("\(gameState.kyotaku) 本"))
                 pair("我的座位", Text("Player \(gameState.playerId)・\(Text(gameState.jikazeDisplayKey))"))
                 pair("規則", gameState.is3P ? Text("三人麻將") : Text("四人麻將"))
+                pair("賽制", botStatus.matchLength.map { Text($0.label) } ?? Text("尚未辨識"))
             }
 
             ScoreRow(gameState: gameState)
@@ -290,25 +312,35 @@ struct GameDetailsPanel: View {
             // `GameSummaryDisclosure`）。這裡再放一份就是同一份資料出現兩次，
             // 而展開層本來的用途就是收那些「不必每手都看」的東西。
             group("模型與資料來源") {
-                pair("模型", Text(botStatus.modelDisplayKey))
-                switch botStatus.localAnalysis {
-                case .unavailable where botStatus.modelName == BotStatus.cloudOnlyModelName:
-                    Text("本機引擎無法使用").foregroundStyle(PanelLayout.warning)
-                case .unavailable(let id):
-                    Text("Miai \(id) 無法使用，本局改用內建模型。").foregroundStyle(PanelLayout.warning)
-                case .snapshot(let id):
-                    Text("牌序不完整，Miai \(id) 將於下一個完整局首重試。").foregroundStyle(.secondary)
-                case .active(_, true):
-                    Text("硬體加速無法使用，已改用 CPU。").foregroundStyle(.secondary)
-                default:
-                    EmptyView()
+                if let loaded = botStatus.loadedModel {
+                    pair("本局模型", Text(verbatim: loaded.info.title))
+                    Link(loaded.info.source.name, destination: loaded.info.source.url).font(.caption)
+                    pair("運算設定", Text(loaded.requested.label))
+                    if loaded.cpuFallback {
+                        Text("硬體加速無法使用，已改用 CPU。").foregroundStyle(.secondary)
+                    }
                 }
-                pair("建議來源", Text(verbatim: botStatus.decisionSource))
-                pair("計算位置", botStatus.cloudHost.map { Text(verbatim: $0) } ?? Text("本機"))
+                switch botStatus.localAnalysis {
+                case .unavailable where botStatus.loadedModel == nil:
+                    Text("本機引擎無法使用").foregroundStyle(PanelLayout.warning)
+                case .unavailable:
+                    Text("本局改用內建模型").foregroundStyle(PanelLayout.warning)
+                case .snapshot:
+                    Text("牌序不完整，將於下一個完整局首重試。").foregroundStyle(.secondary)
+                default: EmptyView()
+                }
+                switch botStatus.inference {
+                case .local(let model):
+                    pair("建議來源", Text(verbatim: model.info.title))
+                    pair("計算位置", Text("本機"))
+                case .cloud(let model, let host):
+                    pair("建議來源", Text(verbatim: model))
+                    pair("計算位置", host.map { Text(verbatim: $0) } ?? Text("雲端"))
+                case nil:
+                    pair("建議來源", Text("等待推薦"))
+                }
                 pair("雲端狀態", Text(cloudState))
             }
-        }
-        .padding(compact ? PanelLayout.Spacing.s10 : PanelLayout.Spacing.s12)
     }
 
     private var cloudState: LocalizedStringKey {
@@ -393,6 +425,120 @@ enum SeatWind {
         guard seat >= 0, seat < count, kyoku > 0 else { return "?" }
         let oya = (kyoku - 1) % count
         return winds[(seat - oya + count) % count]
+    }
+}
+
+/// The title stays above the recommendation even while details are open.
+/// The cancel control is independent of the timeline and keeps a stable hit target.
+struct DecisionHeading: View {
+    let title: LocalizedStringKey
+    let compact: Bool
+    let countdown: AutoPlayCountdown?
+    let cancelled: Bool
+
+    var body: some View {
+        if let countdown {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: PanelLayout.Spacing.s12) {
+                    heading.fixedSize()
+                    AutoPlayCountdownRow(countdown: countdown, narrow: false)
+                }
+                VStack(alignment: .leading, spacing: PanelLayout.Spacing.s6) {
+                    heading
+                    AutoPlayCountdownRow(countdown: countdown, narrow: true)
+                }
+            }
+            .id(countdown.id)
+            .padding(.top, compact ? PanelLayout.Spacing.s8 : PanelLayout.Spacing.s10)
+            .padding(.bottom, compact ? PanelLayout.Spacing.s6 : PanelLayout.Spacing.s8)
+        } else {
+            HStack(spacing: PanelLayout.Spacing.s8) {
+                SectionLabel(title, compact: compact)
+                if cancelled {
+                    Spacer(minLength: 0)
+                    Text("已取消，請手動操作")
+                        .font(.caption).foregroundStyle(PanelLayout.warning)
+                        .accessibilityIdentifier("auto-action-cancelled")
+                }
+            }
+        }
+    }
+
+    private var heading: some View {
+        Text(title).font(compact ? .caption2 : .caption).bold().foregroundStyle(.secondary)
+    }
+}
+
+struct AutoPlayCountdownRow: View {
+    @Environment(\.naki) private var naki
+    let countdown: AutoPlayCountdown
+    let narrow: Bool
+
+    var body: some View {
+        HStack(spacing: PanelLayout.Spacing.s8) {
+            TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                let now = ContinuousClock.Instant.now
+                if narrow {
+                    VStack(alignment: .leading, spacing: PanelLayout.Spacing.s4) {
+                        HStack(spacing: PanelLayout.Spacing.s4) {
+                            plannedAction
+                            Spacer(minLength: 0)
+                            seconds(at: now)
+                        }
+                        bar(at: now)
+                    }
+                } else {
+                    HStack(spacing: PanelLayout.Spacing.s8) {
+                        plannedAction.fixedSize()
+                        bar(at: now).frame(minWidth: 48)
+                        seconds(at: now).fixedSize()
+                    }
+                }
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            Button("取消") { naki.actions.cancelAutoPlay(countdown.id) }
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityIdentifier("cancel-auto-action")
+                .accessibilityHint("停止這一手的自動操作，改由你手動操作。")
+        }
+    }
+
+    private var plannedAction: some View {
+        HStack(spacing: PanelLayout.Spacing.s4) {
+            if !narrow { Text("預計").foregroundStyle(.secondary) }
+            Text(countdown.action.displayNameKey).bold()
+            if let tile = Tile(mjaiString: countdown.tile) {
+                Text(MahjongTile(tile: tile).displayNameKey).bold()
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("auto-action-plan")
+    }
+
+    private func seconds(at now: ContinuousClock.Instant) -> some View {
+        let value = String(format: "%.1f", ceil(countdown.remaining(at: now) * 10) / 10)
+        return Text("\(value) 秒").monospacedDigit()
+            .accessibilityIdentifier("auto-action-time")
+    }
+
+    private func bar(at now: ContinuousClock.Instant) -> some View {
+        let fraction = countdown.progress(at: now)
+        return GeometryReader { geometry in
+            Capsule()
+                .fill(Color.secondary.opacity(PanelLayout.Opacity.neutral))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: geometry.size.width * fraction)
+                }
+        }
+        .frame(height: 5)
+        .accessibilityElement()
+        .accessibilityLabel("自動操作倒數")
+        .accessibilityValue(Text(fraction, format: .percent.precision(.fractionLength(0))))
+        .accessibilityIdentifier("auto-action-progress")
     }
 }
 

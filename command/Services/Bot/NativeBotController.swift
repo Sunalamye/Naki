@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import MiaiCoreML
 import MortalSwift
 
 // MARK: - Native Bot Controller
@@ -56,6 +57,7 @@ final class NativeBotController {
     /// 這批推薦由誰算出（`DecisionSource`，來自 `BotReaction.source`）。
     /// fallback 原則——可以更弱，但必須讓人看得出來（UI 與 /bot/status 都讀它）。
     private(set) var lastDecisionSource = DecisionSource.local
+    private(set) var lastInference: InferenceOrigin?
 
     /// 玩家 ID (0-3)
     private(set) var playerId: UInt8 = 0
@@ -68,6 +70,11 @@ final class NativeBotController {
 
     /// 授權來源。Replay 傳全新空 store：錄影沒有 oplist，不能讀到 live 牌局的授權。
     private let operations: LiqiOperationStore
+
+    var awaitingPlayer: Bool {
+        guard let offer = operations.pending else { return false }
+        return operations.automaticState(offer.sequence) == .cancelled
+    }
 
     /// 三麻本地引擎的工廠（測試縫：注入失敗以驗證退路）
     lazy var makeSanmaLocal: (UInt8) throws -> AkagiSanmaBot = { [operations] playerId in
@@ -342,6 +349,8 @@ final class NativeBotController {
         // 引擎刷新了推薦（有動作，或自家副露後的捨牌建議）→ 套用並綁定 provenance
         lastRecommendations = reaction.recommendations
         lastDecisionSource = reaction.source
+        lastInference = InferenceOrigin.capture(source: reaction.source, host: bot.cloudHost,
+                                                loaded: botState.loadedModel)
         lastRecommendationsOplistSequence = eventOplistSeq   // 推薦刷新 → 綁定 provenance
 
         guard let response = reaction.action else {
@@ -362,6 +371,7 @@ final class NativeBotController {
         lastRecommendations = []
         lastRecommendationsOplistSequence = nil
         lastDecisionSource = DecisionSource.local
+        lastInference = nil
     }
 
     private func handleEndKyoku() {
@@ -632,13 +642,18 @@ final class NativeBotController {
         var status = BotStatus(
             isActive: isInitialized,
             // 內建引擎沿用原識別。成功載入下載模型後再套用該局的實際狀態。
-            modelName: is3P ? (bot?.identity.name ?? "akagi-sanma-bc") : "mortal",
+            modelName: !isInitialized ? "" : (is3P ? (bot?.identity.name ?? BotStatus.cloudOnlyModelName)
+                                                  : BotStatus.bundledModelName),
             playerId: Int(playerId),
             is3P: is3P
         )
         status.localAnalysis = localAnalysis?.state ?? .bundled
-        if case .active(let id, _) = status.localAnalysis {
-            status.modelName = "Miai " + id
+        status.matchLength = localAnalysis?.length
+        status.inference = lastInference
+        if status.localAnalysis == .waitingForRound {
+            status.modelName = ""
+        } else if case .active(let model) = status.localAnalysis {
+            status.modelName = model.info.displayName
         } else if localAnalysis?.hasLocalEngine == false {
             status.modelName = BotStatus.cloudOnlyModelName
         }

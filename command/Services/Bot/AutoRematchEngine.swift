@@ -28,7 +28,7 @@ final class AutoRematchEngine {
         let mode: AutoPlayMode
         /// 全自動要排三麻還是四麻（使用者在切到全自動時選的；預設四麻）
         let prefersSanma: Bool
-        /// 目前引擎是否支援三麻（雲端 3p 或本地 Akagi 三麻，`NativeBotController.supports3P`）。
+        /// 目前引擎是否支援三麻（雲端 3p、本機 AkagiSanma 或 Miai 三麻，`NativeBotController.supports3P`）。
         /// 沒有三麻引擎就不該自動排三麻——排得進去但一手都不會打。
         let sanmaEngineAvailable: Bool
         /// 段位允許的房間裡要挑最低還是最高
@@ -192,7 +192,7 @@ final class AutoRematchEngine {
         let sanma = ctx.prefersSanma
         let kind = sanma ? "三麻" : "四麻"
 
-        // 四麻 bundled 模型的 obs 1012×34 對三麻結構性無效，三麻需要雲端 3p 或本地 Akagi 三麻。
+        // 四麻 bundled 模型的 obs 1012×34 對三麻結構性無效，三麻需要雲端 3p、本機 AkagiSanma 或 Miai 三麻。
         // 沒有三麻引擎還自動排三麻＝把帳號送進一場自己不會出手的對局。
         if sanma && !ctx.sanmaEngineAvailable {
             return fail("選了三麻但沒有三麻引擎，不排隊——排進去也不會出手。",
