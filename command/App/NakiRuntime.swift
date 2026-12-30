@@ -78,6 +78,7 @@ final class NakiRuntime {
         // ①-b 雲端推論設定注入：bot 在**每個決策點**經這個 closure 重讀設定
         //（修 key、換模型局中即生效）。只有這一條線；ReplayTools 自建的
         // controller 沒有 provider，replay 因此永遠走本地、決策指紋穩定。
+        coordinator.bot.localModels = .live(settings)
         coordinator.bot.cloudConfigProvider = { [weak settings = settings] in
             settings?.cloudConfig
         }

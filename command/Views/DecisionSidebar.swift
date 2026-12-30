@@ -291,6 +291,18 @@ struct GameDetailsPanel: View {
             // 而展開層本來的用途就是收那些「不必每手都看」的東西。
             group("模型與資料來源") {
                 pair("模型", Text(botStatus.modelDisplayKey))
+                switch botStatus.localAnalysis {
+                case .unavailable where botStatus.modelName == BotStatus.cloudOnlyModelName:
+                    Text("本機引擎無法使用").foregroundStyle(PanelLayout.warning)
+                case .unavailable(let id):
+                    Text("Miai \(id) 無法使用，本局改用內建模型。").foregroundStyle(PanelLayout.warning)
+                case .snapshot(let id):
+                    Text("牌序不完整，Miai \(id) 將於下一個完整局首重試。").foregroundStyle(.secondary)
+                case .active(_, true):
+                    Text("硬體加速無法使用，已改用 CPU。").foregroundStyle(.secondary)
+                default:
+                    EmptyView()
+                }
                 pair("建議來源", Text(verbatim: botStatus.decisionSource))
                 pair("計算位置", botStatus.cloudHost.map { Text(verbatim: $0) } ?? Text("本機"))
                 pair("雲端狀態", Text(cloudState))

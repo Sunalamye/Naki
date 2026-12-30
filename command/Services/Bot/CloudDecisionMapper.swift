@@ -50,7 +50,7 @@ enum CloudDecisionMapper {
     }
 
     /// reaction → 開頭一或兩列。立直時第二列是捨牌（見檔頭）。
-    private static func reactionRows(_ reaction: [String: Any], prob: Double,
+    static func reactionRows(_ reaction: [String: Any], prob: Double,
                                      reachDiscard: String?) -> [Recommendation]? {
         guard let type = reaction["type"] as? String else { return nil }
 

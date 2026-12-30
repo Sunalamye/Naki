@@ -68,6 +68,8 @@ extension MahjongBot {
 nonisolated enum DecisionSource {
     static let local = "local"
     static let akagiSanma = "local-akagi3p"
+    static let miaiSanma = "local-miai3p"
+    static let miaiYonma = "local-miai4p"
     static let cloudPrefix = "cloud:"
 
     static func cloud(model: String) -> String { cloudPrefix + model }

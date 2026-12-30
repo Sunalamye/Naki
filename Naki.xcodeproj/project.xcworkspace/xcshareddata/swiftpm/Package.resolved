@@ -1,5 +1,5 @@
 {
-  "originHash" : "4365a4e563373cab0151cb1cdd12d91c43bad6758fba6930e352e70a6c2125ad",
+  "originHash" : "e763392ee765cc32588c0d1fd76cbe9fe48d8e1e6ba5a85ee89fe4a429503b30",
   "pins" : [
     {
       "identity" : "mcpkit",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "0bf9df9f0c75058760a81a4e0854a8d1ccafcb82",
         "version" : "0.2.1"
+      }
+    },
+    {
+      "identity" : "miaicoreml",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Sunalamye/MiaiCoreML",
+      "state" : {
+        "revision" : "8182b523f29e10fc612d623b40e566b566c38140",
+        "version" : "0.1.1"
       }
     },
     {

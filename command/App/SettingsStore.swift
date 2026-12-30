@@ -105,6 +105,10 @@ final class SettingsStore {
     /// 所有寫入與 plugin 設定讀取的落點；正式碼是 `standard`，測試用 `init(defaults:)` 換成獨立 suite。
     @ObservationIgnored private var defaults = SettingsStore.standard
 
+    var localModels = LocalModelChoice.load(from: SettingsStore.standard) {
+        didSet { localModels.save(to: defaults) }
+    }
+
     /// App 內語言的持久化 key。
     nonisolated static let appLanguageKey = "naki.appLanguage"
 
@@ -571,6 +575,7 @@ final class SettingsStore {
     /// `didSet`，把「與 `standard` 讀到的初值不同」的值回寫進 suite。
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        _localModels = LocalModelChoice.load(from: defaults)
         _appLanguage = Self.loadAppLanguage(from: defaults)
         _keepAliveInBackground = Self.loadKeepAliveInBackground(from: defaults)
         _autoCheckUpdate = Self.loadAutoCheckUpdate(from: defaults)

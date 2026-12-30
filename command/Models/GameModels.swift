@@ -149,6 +149,7 @@ struct BotStatus: Equatable {
     /// fallback 原則——可以更弱，但必須讓人看得出來：雲端失敗退回本地時
     /// 這裡會如實變回 "local"，UI 與 `/bot/status` 都讀同一份。
     var decisionSource: String = DecisionSource.local
+    var localAnalysis = LocalAnalysisState.bundled
 
     /// 雲端推論啟用中時的目的主機；nil＝純本地。
     /// 非 nil 代表**對局事件（含自家手牌）正在送往這個主機**——
@@ -193,13 +194,13 @@ struct BotStatus: Equatable {
     /// 這批推薦是否由雲端模型算出。
     var isCloudDecision: Bool { decisionSource.hasPrefix(DecisionSource.cloudPrefix) }
 
-    /// 這批推薦是否由支援三麻的引擎算出（雲端 3p 或本地 Akagi 三麻）。
+    /// 這批推薦是否由支援三麻的引擎算出（雲端 3p、本機 Akagi 三麻或 Miai 三麻）。
     /// 三麻放行與 UI 警告的共同判準，規則見 `AutoPlayGate.Input.sanmaCapableDecision`。
     var isSanmaCapableDecision: Bool {
-        isCloudDecision || decisionSource == DecisionSource.akagiSanma
+        isCloudDecision || decisionSource == DecisionSource.akagiSanma || decisionSource == DecisionSource.miaiSanma
     }
 
-    /// `modelName` 的三個已知值，必須與產生端一致：四麻是 `NativeBotController.botState`
+    /// 內建引擎與純雲端的預設名稱，必須與產生端一致：四麻是 `NativeBotController.botState`
     /// 的內建 Mortal；三麻是 `AkagiSanmaBot.identity.name`（雲端包它時前綴 `cloud+`）與
     /// 沒有本地 bot 時 `CloudBot` 的名稱。`ModelNameProducerTests` 鎖住一致性。
     static let bundledModelName = "mortal"
@@ -208,12 +209,19 @@ struct BotStatus: Equatable {
 
     /// 模型顯示名稱
     ///
-    /// 三麻本地引擎是 Akagi 三麻（雲端優先、本地接手）；bundled 四麻模型不推三麻
+    /// 三麻內建引擎是 Akagi 三麻（雲端優先、本地接手）；bundled 四麻模型不推三麻
     /// （obs 1012×34 對三麻結構性無效），所以三麻若仍落到四麻名稱要標警告。
     var modelDisplayKey: LocalizedStringKey {
+        if case .active(let id, let cpuFallback) = localAnalysis {
+            if isCloudDecision { return is3P ? "雲端推論 (3P)" : "雲端推論 (4P)" }
+            return cpuFallback ? "Miai \(id) · CPU" : "Miai \(id)"
+        }
         if is3P && modelName.hasSuffix(Self.akagiSanmaModelName) {
             // 雲端啟用時，雲端算的那一手標雲端 3p；其餘是本地 Akagi 三麻（強度如實標示）
             return isCloudDecision ? "雲端推論 (3P)" : "Akagi 三麻・default strength"
+        }
+        if case .unavailable = localAnalysis, !is3P && modelName == Self.cloudOnlyModelName {
+            return isCloudDecision ? "雲端推論 (4P)" : "本機引擎無法使用"
         }
         if is3P && modelName == Self.cloudOnlyModelName {
             return isCloudDecision ? "雲端推論 (3P)" : "雲端推論 (3P) ⚠️ 未生效，無推論"
@@ -272,7 +280,7 @@ struct Recommendation: Identifiable, Equatable {
         case pon = "pon"
         case kan = "kan"
         case hora = "hora"
-        /// 拔北（三麻）。只有三麻引擎（雲端 3p／本地 Akagi 三麻）會產出（四麻 action space 46 無此槽位）。
+        /// 拔北（三麻）。只有三麻引擎（雲端 3p／本機 Akagi 三麻或 Miai 三麻）會產出（四麻 action space 46 無此槽位）。
         case kita = "kita"
         /// 九種九牌（配牌時么九牌 ≥ 9 種可宣告流局）。
         ///

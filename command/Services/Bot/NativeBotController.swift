@@ -24,6 +24,15 @@ final class NativeBotController {
     /// 推論引擎（protocol 抽象；具體型別由 `createBot` 決定：
     /// `BundledCoreMLBot` 或包了雲端的 `CloudBot`）
     private var bot: (any MahjongBot)?
+    var localModels: LocalModelConfiguration?
+    private weak var localAnalysis: MiaiBot?
+
+    private func configured(_ base: (any MahjongBot)?) -> (any MahjongBot)? {
+        guard let localModels else { return base }
+        let engine = MiaiBot(bundled: base, config: localModels, seat: Int(playerId), is3P: is3P)
+        localAnalysis = engine
+        return engine
+    }
 
     /// #2: 世代序號（generation token）。每次 createBot/deleteBot 遞增，用於使 inflight 的
     /// react 結果失效：react 在 `await bot.react` 暫停期間若換了 bot（start_game / 重連），
@@ -63,6 +72,13 @@ final class NativeBotController {
     /// 三麻本地引擎的工廠（測試縫：注入失敗以驗證退路）
     lazy var makeSanmaLocal: (UInt8) throws -> AkagiSanmaBot = { [operations] playerId in
         try AkagiSanmaBot(playerId: playerId, snapshot: { operations.pending })
+    }
+
+    /// 四麻內建引擎和下載引擎可以獨立載入，測試可分別模擬失敗。
+    lazy var makeYonmaLocal: (UInt8) throws -> BundledCoreMLBot = { [weak self] playerId in
+        try BundledCoreMLBot(playerId: playerId, hand: { [weak self] in
+            (self?.tehai ?? [], self?.tsumo)
+        })
     }
 
     /// 是否為 3P 模式
@@ -146,6 +162,8 @@ final class NativeBotController {
     func createBot(playerId: UInt8, is3P: Bool = false) throws {
         // #2: 遞增世代，使任何 inflight 的舊 react 結果失效
         generation += 1
+        localAnalysis?.invalidateRound()
+        localAnalysis = nil
         bot = nil
         resetState()
         guard playerId < (is3P ? 3 : 4) else { throw NativeBotError.invalidEvent }
@@ -157,39 +175,26 @@ final class NativeBotController {
             return op.seat == Int(playerId) && op.sequence == sequence
         }
         let canDecline = { [operations] in operations.pending?.canDecline == true }
+        let base: (any MahjongBot)?
         if is3P {
-            // 三麻：本地 4p 模型推三麻結構上無效，本地引擎改用 Akagi 三麻（decisions D23）。
-            // 動作類別由 oplist 授權；雲端優先、本地接手，與四麻同形。
-            if let local = try? makeSanmaLocal(playerId) {
-                if let provider = cloudConfigProvider {
-                    bot = CloudBot(local: local, playerId: playerId, is3P: true,
-                                   configProvider: provider, serverAuthorization: serverAuthorization, canDecline: canDecline)
-                } else {
-                    bot = local
-                }
-            } else {
-                // 本地三麻引擎建不起來（模型檔缺失等）：退回雲端-only，不讓三麻整個起不來
-                botLog("[NativeBotController] ERROR: AkagiSanmaBot 建構失敗，三麻退回雲端-only")
-                bot = CloudBot(local: nil, playerId: playerId, is3P: true,
-                               configProvider: cloudConfigProvider ?? { nil },
-                               serverAuthorization: serverAuthorization, canDecline: canDecline)
-            }
+            base = try? makeSanmaLocal(playerId)
+            if base == nil { botLog("[NativeBotController] AkagiSanmaBot 建構失敗") }
         } else {
-            // 內建引擎經 handProvider 讀 controller 的手牌——手牌是**遊戲**狀態，
-            // 權威在 `updateInternalState`（UI/MCP 匯出也讀同一份），引擎只讀不寫。
-            let local = try BundledCoreMLBot(playerId: playerId,
-                                             hand: { [weak self] in
-                                                 (self?.tehai ?? [], self?.tsumo)
-                                             })
-            // 有雲端設定來源就包一層 CloudBot（設定未啟用時它是純轉發）；
-            // Replay／單測沒有 provider ⇒ 純本地，決策指紋天然穩定
-            if let provider = cloudConfigProvider {
-                bot = CloudBot(local: local, playerId: playerId, is3P: false,
-                               configProvider: provider,
-                               serverAuthorization: serverAuthorization, canDecline: canDecline)
-            } else {
-                bot = local
+            do {
+                base = try makeYonmaLocal(playerId)
+            } catch {
+                guard localModels?.current().yonma != nil else { throw error }
+                base = nil
+                botLog("[NativeBotController] BundledCoreMLBot 建構失敗")
             }
+        }
+        let local = configured(base)
+        if cloudConfigProvider != nil || local == nil {
+            bot = CloudBot(local: local, playerId: playerId, is3P: is3P,
+                           configProvider: cloudConfigProvider ?? { nil },
+                           serverAuthorization: serverAuthorization, canDecline: canDecline)
+        } else {
+            bot = local
         }
 
         botLog("[NativeBotController] Bot 創建成功: playerId=\(playerId), is3P=\(is3P), gen=\(generation), engine=\(bot?.identity.name ?? "?")")
@@ -199,6 +204,8 @@ final class NativeBotController {
     func deleteBot() {
         // #2: 遞增世代，使任何 inflight 的舊 react 結果失效
         generation += 1
+        localAnalysis?.invalidateRound()
+        localAnalysis = nil
         bot = nil
         resetState()
         botLog("[NativeBotController] Bot 已刪除, gen=\(generation)")
@@ -255,7 +262,16 @@ final class NativeBotController {
             || ["honba", "kyotaku", "kyoutaku"].compactMap { event[$0] as? Int }.contains { UInt32(exactly: $0) == nil }
             || (event["scores"] as? [Int])?.contains { Int32(exactly: $0) == nil } == true
         )
+        if eventType == "start_game", let id = event["id"] {
+            guard let n = id as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  id as? Int == Int(playerId) else {
+                localAnalysis?.invalidateRound()
+                clearDecision()
+                throw NativeBotError.invalidEvent
+            }
+        }
         guard !invalidSeat && !invalidRound else {
+            localAnalysis?.invalidateRound()
             clearDecision()
             throw NativeBotError.invalidEvent
         }
@@ -266,8 +282,14 @@ final class NativeBotController {
             clearDecision()
         }
         if isBoundary { acceptedRiichi.removeAll() }
-        if let restored = try RoundSnapshot.read(event, players: seats.count) {
-            acceptedRiichi = Set(restored.riichi)
+        do {
+            if let restored = try RoundSnapshot.read(event, players: seats.count) {
+                acceptedRiichi = Set(restored.riichi)
+            }
+        } catch {
+            localAnalysis?.invalidateRound()
+            clearDecision()
+            throw error
         }
         botLog("[NativeBotController] Processing event: \(eventType), actor: \(eventActor), playerId: \(playerId)")
         updateInternalState(from: event)
@@ -609,12 +631,17 @@ final class NativeBotController {
     var botState: BotStatus {
         var status = BotStatus(
             isActive: isInitialized,
-            // modelName 必須反映**實際載入的是哪個**：四麻＝內建 Mortal；
-            // 三麻＝bot 自述的引擎名
+            // 內建引擎沿用原識別。成功載入下載模型後再套用該局的實際狀態。
             modelName: is3P ? (bot?.identity.name ?? "akagi-sanma-bc") : "mortal",
             playerId: Int(playerId),
             is3P: is3P
         )
+        status.localAnalysis = localAnalysis?.state ?? .bundled
+        if case .active(let id, _) = status.localAnalysis {
+            status.modelName = "Miai " + id
+        } else if localAnalysis?.hasLocalEngine == false {
+            status.modelName = BotStatus.cloudOnlyModelName
+        }
         status.applyAvailableActions(availableActions)
         // ☁️ 決策來源與資料去向：cloudHost 非 nil＝對局事件正在送往該主機
         // （UI 常駐顯示的依據，pluggable-bots-plan 安全節）

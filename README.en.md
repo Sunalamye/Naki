@@ -84,7 +84,7 @@ The interface supports Traditional Chinese, Simplified Chinese, English, Japanes
 </p>
 
 - **Check the available actions.** Mahjong Soul determines which moves are legal. During automatic play, Naki checks the current options and prioritizes a win when the server allows it.
-- **Compare the choices.** Four-player games use [Mortal](https://github.com/Equim-chan/Mortal) with Core ML. Three-player games use a separate Akagi model trained on human play on Tenhou. The percentages cannot tell you which model is stronger.
+- **Compare the choices.** Percentages show how strongly the current model favors each move in this position. They do not measure the relative strength of different models.
 - **Expand the round summary.** Check scores, dora indicators and whether the current recommendation came from a local or cloud model.
 
 Naki displays recommendations in the sidebar. The green tile highlights and hidden names in these older screenshots are now available through [plugins](#plugins).
@@ -97,6 +97,24 @@ Naki displays recommendations in the sidebar. The green tile highlights and hidd
 ![Expanded round summary on iPhone](docs/images/ios-details.png)
 
 </details>
+
+## Local models and game review
+
+Naki offers multiple on-device models through a common inference interface. You can download, choose and manage models independently. Check each model’s source, license and usage guidance on the management screen and follow the rules of your game service.
+
+Go to **Settings → AI → Local models**. The current source includes this feature. The v2.21.0 downloads predate it.
+
+| Table | Default on device | Optional downloads |
+| --- | --- | --- |
+| Four players | Mortal | Miai 4p, 4p-H |
+| Three players | AkagiSanma | Miai 3p |
+
+1. Open **Manage and download models**. Naki displays local entries and checks GitHub for a signed catalog. **Download model** fetches just the file you select, about 46–47 MB.
+2. Once local verification, compilation and a test prediction succeed, choose **Use this model**. The sidebar shows suggestions and their source from the next full hand. Cloud inference still takes priority during play if enabled. Automatic, CPU only and CPU and GPU share the same weights.
+3. Open **Review a game** and choose a recent recording or a complete `.mjai.jsonl` file. Select a seat first if an older recording has no `id`. Reviews use the same local selections and work offline after installation.
+4. Check for updates, repair a download, remove it or switch back to a bundled model. Failed or cancelled updates leave the previous working copy intact.
+
+The creator of [Miai Mahjong by nanomena](https://riichi.miai.moe/) asks players to avoid real-time assistance in online games against other people. See the [fair-play guidance](https://github.com/nanomena/mikiri/releases/tag/v2613) and [Miai Model License 1.0](https://github.com/Sunalamye/MiaiCoreML/blob/main/licenses/MODEL-LICENSE.txt). The [Core ML conversion and downloads](https://github.com/Sunalamye/MiaiCoreML) are maintained separately.
 
 ## Cloud and data
 

@@ -1016,35 +1016,6 @@
         }
       }
     },
-    "三麻提醒：本機有 Akagi 三麻（default strength，模仿天鳳人類）接手，雲端啟用時雲端優先；側欄的建議來源會如實顯示。": {
-      "comment": "設定頁雲端區塊提醒（機器翻譯，未經母語校對）",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "3P note: the on-device Akagi 3P engine (default strength, imitates Tenhou players) takes over, and the cloud has priority when enabled; the sidebar shows the real recommendation source."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "三麻の注意：端末内の Akagi 三麻（default strength、天鳳プレイヤーを模倣）が引き継ぎ、クラウド有効時はクラウド優先です。サイドバーに実際のおすすめの情報源が表示されます。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "3인 마작 안내: 기기 내 Akagi 3인 마작(default strength, 텐호 플레이어 모방)이 이어받으며, 클라우드가 켜져 있으면 클라우드가 우선입니다. 사이드바에 실제 추천 출처가 표시됩니다."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "三麻提醒：本机有 Akagi 三麻（default strength，模仿天凤玩家）接手，云端启用时云端优先；侧栏的建议来源会如实显示。"
-          }
-        }
-      }
-    },
     "不再詢問": {
       "comment": "設定頁 Toggle（雀魂伺服器）",
       "localizations": {
@@ -6238,35 +6209,6 @@
         }
       }
     },
-    "雲端推論尚未生效，仍在用內建本機模型。還缺：%@": {
-      "comment": "設定頁生效狀態列；%@ 為已本地化的缺項清單",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cloud inference is not active yet; still using the built-in on-device model. Missing: %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クラウド推論はまだ有効ではなく、内蔵の端末内モデルを使用中です。不足: %@"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "클라우드 추론이 아직 적용되지 않아 내장 기기 내 모델을 사용 중입니다. 부족한 항목: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "云端推理尚未生效，仍在使用内置本机模型。还缺：%@"
-          }
-        }
-      }
-    },
     "預覽": {
       "comment": "插件匯入預覽按鈕",
       "localizations": {
@@ -11026,35 +10968,6 @@
         }
       }
     },
-    "雲端推論已關閉，目前使用內建本地模型": {
-      "comment": "工具列 tooltip（關閉）",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cloud inference is off; using the built-in local model"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クラウド推論はオフです。内蔵のローカルモデルを使用中"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "클라우드 추론이 꺼져 있으며 내장 로컬 모델을 사용 중입니다"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "云端推理已关闭，当前使用内置本地模型"
-          }
-        }
-      }
-    },
     "雲端狀態": {
       "comment": "詳情欄位",
       "localizations": {
@@ -11776,6 +11689,986 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 Finder 中显示"
+          }
+        }
+      }
+    },
+    "三麻預設使用 AkagiSanma。啟用雲端推論後，雲端優先，側欄會顯示每次建議的來源。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Three-player games use AkagiSanma by default. Cloud inference takes priority when enabled. The sidebar shows the source of each suggestion."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三人麻雀の既定モデルは AkagiSanma です。クラウド推論が有効な場合はそちらが優先され、各提案の提供元がサイドバーに表示されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3인 마작의 기본 모델은 AkagiSanma입니다. 클라우드 추론을 켜면 클라우드가 우선하며, 각 추천의 출처는 사이드바에 표시됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三麻默认使用 AkagiSanma。启用云端推理后，云端优先，侧栏会显示每次建议的来源。"
+          }
+        }
+      }
+    },
+    "雲端推論已關閉，目前使用本機模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud inference is off. Using a local model."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラウド推論はオフです。ローカルモデルを使用しています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클라우드 추론이 꺼져 있어 로컬 모델을 사용합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端推理已关闭，当前使用本地模型"
+          }
+        }
+      }
+    },
+    "雲端推論尚未生效，仍在用本機模型。還缺：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud inference is inactive. Using a local model. Missing: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラウド推論はまだ有効ではありません。ローカルモデルを使用中です。不足項目：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클라우드 추론이 아직 활성화되지 않아 로컬 모델을 사용합니다. 누락된 항목: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端推理尚未生效，仍在使用本地模型。还缺：%@"
+          }
+        }
+      }
+    },
+    "本機模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local models"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルモデル"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 모델"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地模型"
+          }
+        }
+      }
+    },
+    "三麻": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Three players"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三人麻雀"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3인 마작"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三麻"
+          }
+        }
+      }
+    },
+    "四麻": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Four players"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "四人麻雀"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4인 마작"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "四麻"
+          }
+        }
+      }
+    },
+    "Miai 使用東風局規則": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use East-only rules for Miai"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai で東風戦ルールを使う"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai에 동풍전 규칙 사용"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai 使用东风局规则"
+          }
+        }
+      }
+    },
+    "未勾選時使用半莊規則。設定在下一個完整局首或重新複盤時生效。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave this off for East–South games. Changes apply at the next full hand or when you restart a review."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフの場合は半荘戦です。次の局の開始時、または牌譜を再解析するときに適用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끄면 반장전 규칙을 사용합니다. 다음 국이 처음부터 시작하거나 복기를 다시 실행할 때 적용됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未勾选时使用半庄规则。设置在下一局从头开始或重新复盘时生效。"
+          }
+        }
+      }
+    },
+    "已啟用雲端推論時，對局優先使用雲端，本機模型負責接手。牌譜複盤只在本機執行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When cloud inference is enabled, games use it first and fall back to the local model. Reviews always run on this device."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "対局中は有効なクラウド推論を優先し、利用できない場合はローカルモデルを使います。牌譜の解析はこの端末でのみ行います。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대국 중에는 활성화된 클라우드 추론을 우선 사용하고, 사용할 수 없으면 로컬 모델로 전환합니다. 복기는 이 기기에서만 실행합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用云端推理后，对局优先使用云端，本地模型负责接手。牌谱复盘仅在本地运行。"
+          }
+        }
+      }
+    },
+    "內建模型來源與授權": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bundled model sources and licenses"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内蔵モデルの提供元とライセンス"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내장 모델 출처 및 라이선스"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置模型来源与许可"
+          }
+        }
+      }
+    },
+    "無法開啟模型儲存位置，仍可使用內建模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model storage is unavailable. You can still use the bundled models."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデルの保存先を開けません。内蔵モデルは引き続き使用できます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모델 저장 위치를 열 수 없습니다. 내장 모델은 계속 사용할 수 있습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开模型存储位置，仍可使用内置模型。"
+          }
+        }
+      }
+    },
+    "牌譜複盤": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review a game"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "牌譜解析"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기보 복기"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "牌谱复盘"
+          }
+        }
+      }
+    },
+    "管理與下載模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage and download models"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデルの管理とダウンロード"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모델 관리 및 다운로드"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理和下载模型"
+          }
+        }
+      }
+    },
+    "改用 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ に戻す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 사용"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用 %@"
+          }
+        }
+      }
+    },
+    "觀看座位": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Viewing seat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "視点の席"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "관전 좌석"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "观看座位"
+          }
+        }
+      }
+    },
+    "使用牌譜設定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From the game log"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "牌譜の設定を使う"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기보 설정 사용"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用牌谱设置"
+          }
+        }
+      }
+    },
+    "座位 %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seat %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "席 %lld"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "좌석 %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "座位 %lld"
+          }
+        }
+      }
+    },
+    "選擇 MJAI 牌譜檔案": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an MJAI file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MJAI 牌譜ファイルを選択"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MJAI 기보 파일 선택"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 MJAI 牌谱文件"
+          }
+        }
+      }
+    },
+    "本機牌譜": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local game logs"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末上の牌譜"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 기보"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地牌谱"
+          }
+        }
+      }
+    },
+    "選擇 32 MB 以內的完整 .mjai.jsonl 牌譜。舊牌譜缺少 id 時，請先選擇觀看座位。複盤只在本機執行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a complete .mjai.jsonl log up to 32 MB. For older logs without an id, choose a seat first. Reviews run only on this device."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "32 MB 以内の完全な .mjai.jsonl 牌譜を選択してください。古い牌譜に id がない場合は、先に席を選択してください。解析はこの端末上でのみ行います。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "32 MB 이하의 완전한 .mjai.jsonl 기보를 선택하세요. id가 없는 이전 기보는 먼저 좌석을 선택하세요. 복기는 이 기기에서만 실행합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 32 MB 以内的完整 .mjai.jsonl 牌谱。旧牌谱缺少 id 时，请先选择观看座位。复盘仅在本地运行。"
+          }
+        }
+      }
+    },
+    "正在複盤…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reviewing game…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "牌譜を解析中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복기 중…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在复盘…"
+          }
+        }
+      }
+    },
+    "無法分析這份牌譜。請確認檔案包含完整事件與觀看座位。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t analyze this log. Check that the events and viewing seat are complete."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "牌譜を解析できません。すべてのイベントと視点の席が揃っているか確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기보를 분석할 수 없습니다. 모든 이벤트와 관전 좌석이 포함되어 있는지 확인하세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法分析这份牌谱。请确认文件包含完整事件和观看座位。"
+          }
+        }
+      }
+    },
+    "推薦動作": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested actions"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推奨アクション"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "추천 행동"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推荐动作"
+          }
+        }
+      }
+    },
+    "第 %lld 行": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Line %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 行目"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld행"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 行"
+          }
+        }
+      }
+    },
+    "本局改用內建模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Using a bundled model for this hand"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この局は内蔵モデルを使用"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이번 국은 내장 모델 사용"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本局改用内置模型"
+          }
+        }
+      }
+    },
+    "雲端推論 (4P)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud inference (4P)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラウド推論 (4P)"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클라우드 추론 (4P)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端推理 (4P)"
+          }
+        }
+      }
+    },
+    "本機引擎無法使用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local engine unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルエンジンを利用できません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 엔진 사용 불가"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地引擎不可用"
+          }
+        }
+      }
+    },
+    "Miai %@ 無法使用，本局改用內建模型。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@ is unavailable. Using a bundled model for this hand."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@ を利用できないため、この局は内蔵モデルを使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@을(를) 사용할 수 없어 이번 국은 내장 모델로 전환합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@ 不可用，本局改用内置模型。"
+          }
+        }
+      }
+    },
+    "牌序不完整，Miai %@ 將於下一個完整局首重試。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The event history is incomplete. Miai %@ will retry at the next full hand."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "イベント履歴が不完全です。Miai %@ は次の局の開始時に再試行します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이벤트 기록이 불완전합니다. Miai %@은(는) 다음 국이 시작될 때 다시 시도합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "牌序不完整，Miai %@ 将在下一局从头开始时重试。"
+          }
+        }
+      }
+    },
+    "硬體加速無法使用，已改用 CPU。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hardware acceleration is unavailable. Using the CPU."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハードウェアアクセラレーションを利用できないため、CPU に切り替えました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "하드웨어 가속을 사용할 수 없어 CPU로 전환했습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "硬件加速不可用，已改用 CPU。"
+          }
+        }
+      }
+    },
+    "Miai %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@"
+          }
+        }
+      }
+    },
+    "Miai %@ · CPU": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@ · CPU"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@ · CPU"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@ · CPU"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Miai %@ · CPU"
+          }
+        }
+      }
+    },
+    "Mortal · AGPL-3.0": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mortal · AGPL-3.0"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mortal · AGPL-3.0"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mortal · AGPL-3.0"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mortal · AGPL-3.0"
+          }
+        }
+      }
+    },
+    "MortalSwift · AGPL-3.0": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MortalSwift · AGPL-3.0"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MortalSwift · AGPL-3.0"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MortalSwift · AGPL-3.0"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MortalSwift · AGPL-3.0"
+          }
+        }
+      }
+    },
+    "AkagiSanma · Apache 2.0": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AkagiSanma · Apache 2.0"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AkagiSanma · Apache 2.0"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AkagiSanma · Apache 2.0"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AkagiSanma · Apache 2.0"
           }
         }
       }

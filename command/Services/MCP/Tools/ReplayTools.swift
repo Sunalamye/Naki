@@ -62,6 +62,7 @@ struct ReplayGameTool: MCPTool {
         properties: [
             "file": .string("錄影檔名或完整路徑（用 replay_list 取得）"),
             "session": .string("錄影所在的 session 目錄（預設當次）"),
+            "viewer": .integer("舊牌譜缺少 id 時指定觀看座位，從 0 起算"),
             "limit": .integer("最多回傳幾步決策（預設 40）")
         ],
         required: ["file"]
@@ -75,6 +76,7 @@ struct ReplayGameTool: MCPTool {
             throw MCPToolError.missingParameter("file")
         }
         let limit = arguments["limit"] as? Int ?? 40
+        let viewer = try ReplaySupport.seat(arguments["viewer"])
 
         let url: URL
         if file.hasPrefix("/") {
@@ -95,7 +97,8 @@ struct ReplayGameTool: MCPTool {
             throw MCPToolError.invalidParameter("file", expected: "非空的錄影")
         }
 
-        return try await ReplaySupport.run(events: events, limit: limit, source: url.lastPathComponent)
+        return try await ReplaySupport.run(events: events, limit: limit, source: url.lastPathComponent,
+            models: .replay(LocalModelChoice.load(from: SettingsStore.standard)), viewer: viewer)
     }
 }
 
@@ -130,18 +133,44 @@ enum ReplaySupport {
     ///
     /// **不重用正在對局的 controller**：replay 會把狀態機從頭走一遍，
     /// 混進 live 對局會直接毀掉當前那局。
+    static func seat(_ value: Any?, fromRecording: Bool = false) throws -> Int? {
+        guard let value else { return nil }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let id = value as? Int, fromRecording || (0...3).contains(id) else {
+            throw MCPToolError.invalidParameter("viewer", expected: "從 0 起算的有效座位")
+        }
+        return id
+    }
+
+    // 舊錄影會漏掉觀看座位，只在局首補上。錄影的操作序號無法對應即時操作表。
+    static func offlineEvent(_ event: [String: Any], playerId: Int) -> [String: Any] {
+        var offline = event
+        if event["type"] as? String == "start_game" { offline["id"] = playerId }
+        offline.removeValue(forKey: MJAIEventKey.oplistSequence)
+        return offline
+    }
+
     @MainActor
-    static func run(events: [[String: Any]], limit: Int, source: String) async throws -> Any {
-        // 從 start_game 取座位；沒有就無法建立 Bot
-        guard let startGame = events.first(where: { ($0["type"] as? String) == "start_game" }),
-              let playerId = startGame["id"] as? Int
-        else {
-            throw MCPToolError.invalidParameter("file", expected: "含 start_game 且帶 id 的錄影")
+    static func run(events: [[String: Any]], limit: Int, source: String,
+                    models: LocalModelConfiguration? = nil, viewer: Int? = nil,
+                    observe: ((Int, BotStatus, [Recommendation]) -> Void)? = nil) async throws -> Any {
+        // 舊牌譜允許明確指定缺少的座位，不能覆寫已有的座位。
+        guard let startGame = events.first, startGame["type"] as? String == "start_game",
+              !events.dropFirst().contains(where: { $0["type"] as? String == "start_game" }),
+              let playerId = try seat(startGame["id"], fromRecording: true) ?? viewer,
+              viewer == nil || viewer == playerId else {
+            throw MCPToolError.invalidParameter("file", expected: "start_game 的 id 或一致的觀看座位")
+        }
+        if let raw = startGame["is3P"] {
+            guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+                throw MCPToolError.invalidParameter("file", expected: "is3P 布林值")
+            }
         }
         let is3P = (startGame["is3P"] as? Bool) ?? ((startGame["names"] as? [String])?.count == 3)
 
         // 錄影沒有 oplist：全新空 store，不讀 live 牌局的授權
         let controller = NativeBotController(operations: LiqiOperationStore())
+        controller.localModels = models
         guard let seat = UInt8(exactly: playerId) else {
             throw MCPToolError.invalidParameter("file", expected: "start_game.id 在 0–255 的錄影")
         }
@@ -156,20 +185,26 @@ enum ReplaySupport {
         var errors: [[String: Any]] = []
 
         for (index, event) in events.enumerated() {
+            try Task.checkCancellation()
             do {
-                // 離線錄影只有當時的序號，沒有對應的操作表。不可比對或借用即時授權。
-                var offline = event
-                offline.removeValue(forKey: MJAIEventKey.oplistSequence)
+                let offline = offlineEvent(event, playerId: playerId)
                 let response = try await controller.react(event: offline)
+                try Task.checkCancellation()
+                if MahjongDecisionPoint.isDecision(offline, seat: playerId), !controller.lastRecommendations.isEmpty {
+                    observe?(index, controller.botState, controller.lastRecommendations)
+                }
                 guard let response else { continue }
                 totalDecisions += 1
                 if decisions.count < limit {
                     decisions.append([
                         "index": index,
                         "event": event["type"] as? String ?? "?",
+                        "engine": controller.botState.modelName,
                         "action": response
                     ])
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 errors.append([
                     "index": index,

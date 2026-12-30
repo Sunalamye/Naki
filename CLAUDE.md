@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Naki（鳴き）是原生 macOS／iOS 雀魂 AI 助手。Swift 解析 Liqi、MortalSwift／Core ML 在本機推論，SwiftUI 顯示推薦；自動模式會在使用者自己的測試帳號送出遊戲動作。
+Naki（鳴き）是原生 macOS／iOS 雀魂 AI 助手。Swift 解析 Liqi、MortalSwift 與 MiaiCoreML 在本機推論，SwiftUI 顯示推薦；自動模式會在使用者自己的測試帳號送出遊戲動作。
 
 ## 不可違反的邊界
 
@@ -46,7 +46,8 @@ curl -X POST http://127.0.0.1:8765/js \
 | iOS target | 17.0 |
 | Swift | 5.0 project setting |
 | Web client | Unity WebGL `chs_t-WebGL-release-4.0.45(45)`（2026-08-01 live） |
-| AI package | MortalSwift 0.6.0／`da7238c…`（含 AkagiSanma 三麻引擎；由已提交的 `Package.resolved` 釘住） |
+| 內建 AI package | MortalSwift 0.6.0／`da7238c…`（含 AkagiSanma 三麻引擎；由已提交的 `Package.resolved` 釘住） |
+| 按需下載 AI package | MiaiCoreML 0.1.1／`8182b52…`。三麻 3p，四麻 4p、4p-H，各一份 FP32。清單與權重由獨立專案分發 |
 | 預設模式 | **新安裝預設 `.auto`（自動送出）**（`AutoPlayModeStore.defaultMode`；2026-10-12 用戶裁決 U3 維持現狀）。Legacy path 不支援自動送出，會收斂成 `.recommend` |
 | Debug／MCP | loopback port 8765，same process／same port |
 | 設定介面 | macOS 是 `Settings` scene 的獨立設定視窗（主視窗工具列的齒輪 `SettingsLink`），四個分頁：一般／連線／AI／開發者；iOS 是單頁捲動的四段，「開發者」預設折疊。分頁歸屬只在 `AdvancedSettingsSheet` 的 `SettingsTab`／`page(_:)` 定義；`/debug/ui` 的 `showAdvancedSettings` 在 macOS 回報設定視窗實際可見，`/screenshot?window=settings` 截設定視窗（背景透明、深色模式文字為白色，檢視時疊深色底） |
@@ -77,7 +78,7 @@ Majsoul Unity WebGL
   → LiqiParser
   → MajsoulBridge
   → MJAIEventStream
-  → NativeBotController / MortalSwift / Core ML
+  → NativeBotController / MortalSwift / MiaiCoreML / Core ML
   → recommendations
 
 OptionalOperationList
@@ -197,7 +198,15 @@ resolver 純邏輯會讓 server tsumo／ron 凌駕 AI；下面兩個 integration
 
 在完成 live fixture「server `[1,7,8]` + AI discard → resolver hora → RESPONSE → ActionHule」前，不得宣稱漏自摸已修復。
 
-## MortalSwift／模型
+## MiaiCoreML／本機模型
+
+- 四麻預設 Mortal、三麻預設 AkagiSanma。`SettingsStore.localModels` 在獨立的偏好鍵保存兩個可選 ID 和東風局設定。裝置偏好由 SDK 管理。`LocalModelConfiguration.live` 每個完整局首讀設定，複盤固定開始當下的選擇。
+- 管理頁先顯示本機資料，背景檢查 GitHub 的簽署清單。只有使用者點下載、更新或修復才傳輸權重。不要把清單、下載檔、模型收據或金鑰加進 Naki。啟動、重新連線及讀取偏好都不觸發下載。
+- `MiaiBot` 逐筆餵給獨立 actor 上的 `MiaiAnalyzer`，保持內建引擎同步。遇到缺失的歷史或非完整快照，在下一局完整開局重試。實際建議來源是 `local-miai3p` 或 `local-miai4p`，雲端啟用時沿用原先的對局優先順序。既有的操作表與時序授權仍必須通過。
+- 本機複盤重建獨立控制器，清掉錄影的操作序號，不接雲端。牌譜缺 id 可以另給觀看座位，不能覆寫既有資料。`NakiTests/MiaiIntegrationTests.swift` 需要隔離的 `NAKI_MIAI_FIXTURE_DIR`。異變測試使用 `scripts/miai_mutations.py`，重現方式見 [MiaiCoreML 驗收指南](https://github.com/Sunalamye/MiaiCoreML/blob/main/docs/VALIDATION.md)。
+- [Miai Mahjong by nanomena](https://riichi.miai.moe/) 的轉換模型沿用 Miai Model License 1.0，作者在發布說明中建議避免於線上真人對局使用即時輔助。使用者應遵守各平台規則。
+
+## MortalSwift／內建模型
 
 - 目前解到 0.6.0／`da7238c`（`Package.resolved`）；bundled Core ML 仍是固定 Mortal v4 四麻模型。
 - 四麻 Mortal（MortalSwift da7238c）的 action index 44 是 ryukyoku（九種九牌）：`MortalActionMapper` 已映射成 `.ryukyoku`，`AutoPlayActionExecutor` 送 `kyushu`（`ReqSelfOperation type=10`）。有單測（`RyukyokuActionIndexTests`），**送出未 live 驗證**（BT-03）。
@@ -206,14 +215,14 @@ resolver 純邏輯會讓 server tsumo／ron 凌駕 AI；下面兩個 integration
 - observation `1012 × 34`，action mask 46。
 - libriichi parity 是兩套固定 fixtures 的逐格測試；Debug／Release 各 47 tests 通過，不是全狀態證明。
 - 0.5.x 沒換 model blobs；沒有千局級 strength benchmark。不得稱「最新最強模型」。
-- **三麻本地引擎是 Akagi 三麻**（2026-10-09 D23，取代 D15 的雲端-only）：
-  `NativeBotController` 在 `is3P` 時建 `CloudBot(local: AkagiSanmaBot, …)`，雲端優先、
+- **內建三麻引擎是 Akagi 三麻**（2026-10-09 D23，取代 D15 的雲端-only）：
+  `NativeBotController` 在三麻時使用 AkagiSanmaBot，若已設定本機選項則包成 MiaiBot，再依需要由 CloudBot 包裝，雲端優先、
   本地接手；bundled 四麻模型仍不碰三麻（obs 1012×34 對三麻是結構性無效）。
   `AkagiSanmaBot` 是 MortalSwift `AkagiSanma`（純 Swift、Akagi v3 三麻 BC 權重，
   **模仿天鳳人類，強度不是 Mortal 等級**），動作類別由 `LiqiOperationStore.pending`
   授權（和牌只看形狀、不判役）；pending 缺失或不是本家時只剩捨牌與 pass。
   自動送出另有三層 fail-closed（gate 逐決策看 `sanmaCapableDecision`＝推薦來自雲端 3p
-  或 `source == "local-akagi3p"`、resolver 降級、`runManualCycle` 自己擋），
+  或 `source` 為 `local-akagi3p`、`local-miai3p`、resolver 降級、`runManualCycle` 自己擋），
   **伺服器授權的和牌三層都放行**（和牌不需要模型）：
   `AutoPlayGate.evaluate`（`.forceHora`）、`AutoPlayDecisionResolver.resolve`（終局保護）、`AutoPlayEngine.runManualCycle`。
   其餘動作仍擋。**三麻 live 已驗（2026-10-09，三局，`.swfd/logs/s3-live-{4,5,6}/`）**：

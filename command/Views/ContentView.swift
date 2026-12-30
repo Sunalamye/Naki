@@ -288,7 +288,7 @@ struct ContentView: View {
         if naki.settings.cloudInferenceEnabled {
             return Text("雲端推論尚未生效，還缺：\(missingList(cloudMissing))")
         }
-        return Text("雲端推論已關閉，目前使用內建本地模型")
+        return Text("雲端推論已關閉，目前使用本機模型")
     }
 
     /// 啟動時要不要問區服。

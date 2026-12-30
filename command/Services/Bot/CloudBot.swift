@@ -101,14 +101,21 @@ final class CloudBot: MahjongBot {
     /// `@MainActor` class 在 NakiTests host 釋放會 SIGABRT（見 CLAUDE.md「專案結構的坑」）
     nonisolated deinit {}
 
+    // If the bundled engine failed to load, a downloaded model can still
+    // provide the local decision. Preserve cloud-only behavior when neither can.
+    private var availableLocal: (any MahjongBot)? {
+        if let engine = local as? MiaiBot, !engine.hasLocalEngine { return nil }
+        return local
+    }
+
     var identity: BotIdentity {
-        let base = local?.identity
+        let base = availableLocal?.identity
             ?? BotIdentity(name: "cloud-only", displayName: "雲端推論",
                            supports3P: false, isLocal: false)
         guard let cfg = appliedConfig else { return base }
         return BotIdentity(
-            name: local == nil ? "cloud-only" : "cloud+\(base.name)",
-            displayName: local == nil ? "雲端推論" : "\(base.displayName) ＋ 雲端",
+            name: availableLocal == nil ? "cloud-only" : "cloud+\(base.name)",
+            displayName: availableLocal == nil ? "雲端推論" : "\(base.displayName) ＋ 雲端",
             // 雲端只有在「啟用＋選了 3p 模型」時才如實支援三麻
             supports3P: base.supports3P || !cfg.model3P.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             isLocal: false)
@@ -162,7 +169,7 @@ final class CloudBot: MahjongBot {
         guard generation == epoch else { return nil }
         guard MahjongDecisionPoint.isDecision(last, seat: Int(playerId)) else { return nil }
         guard !replay, !Task.isCancelled else { return localReaction }
-        if local != nil {
+        if availableLocal != nil {
             guard let localReaction, !localReaction.recommendations.isEmpty else { return nil }
             if localReaction.forced { return localReaction }
         }
@@ -334,7 +341,7 @@ final class CloudBot: MahjongBot {
                 tombstone = nil
                 fallbackStreak = 0
                 breaker.reset()
-                eventLog("[Bot] ☁️ 雲端推論關閉，使用內建本地模型")
+                eventLog("[Bot] ☁️ 雲端推論關閉，使用本機模型")
             }
             return
         }
@@ -368,7 +375,7 @@ final class CloudBot: MahjongBot {
         if ok {
             eventLog("[Bot] ☁️ 雲端推論恢復，已回到線上模型")
         } else {
-            eventLog("[Bot] ⚠️ 雲端推論不可用，退回內建本地模型")
+            eventLog("[Bot] ⚠️ 雲端推論不可用，退回本機模型")
         }
     }
 }

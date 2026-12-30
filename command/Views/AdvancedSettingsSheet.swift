@@ -135,6 +135,7 @@ struct AdvancedSettingsSheet: View {
                 majsoulServerBox
                 MajsoulConnectionSettingsBox(rows: $headerRows)
             case .ai:
+                LocalModelSettingsBox()
                 autoPlayAvailabilityBox
                 autoPlaySettingsBox
                 cloudInferenceBox
@@ -323,7 +324,7 @@ struct AdvancedSettingsSheet: View {
                 .foregroundStyle(PanelLayout.success)
                 .accessibilityIdentifier("cloud-effective-state")
         } else {
-            Label("雲端推論尚未生效，仍在用內建本機模型。還缺：\(missingList(missing))",
+            Label("雲端推論尚未生效，仍在用本機模型。還缺：\(missingList(missing))",
                   systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(PanelLayout.warning)
@@ -701,7 +702,7 @@ struct AdvancedSettingsSheet: View {
                 // （Akagi #221 的形狀）。
                 cloudEffectiveStateRow
 
-                Text("三麻提醒：本機有 Akagi 三麻（default strength，模仿天鳳人類）接手，雲端啟用時雲端優先；側欄的建議來源會如實顯示。")
+                Text("三麻預設使用 AkagiSanma。啟用雲端推論後，雲端優先，側欄會顯示每次建議的來源。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

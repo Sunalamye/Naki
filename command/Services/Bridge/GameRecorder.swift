@@ -111,10 +111,17 @@ final class GameRecorder {
 
     /// 讀回一局的事件（replay 用）
     static func load(_ url: URL) throws -> [[String: Any]] {
-        let text = try String(contentsOf: url, encoding: .utf8)
-        return text.split(separator: "\n").compactMap { line in
-            guard let data = line.data(using: .utf8) else { return nil }
-            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        try decode(Data(contentsOf: url))
+    }
+
+    /// 一筆壞資料就拒絕整份檔案，不能靜默跳過事件再用錯誤的手牌分析。
+    static func decode(_ data: Data) throws -> [[String: Any]] {
+        var lines = data.split(separator: 10, omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return try lines.map { line in
+            guard let event = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  event["type"] is String else { throw NativeBotError.invalidEvent }
+            return event
         }
     }
 }
