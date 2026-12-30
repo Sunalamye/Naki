@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import MiaiCoreML
 import MiaiReplay
-import MiaiDownloads
+@testable import MiaiDownloads
 import MCPKit
 @testable import Naki
 
@@ -770,14 +770,6 @@ final class MiaiIntegrationTests: XCTestCase {
 }
 // MARK: - Rules belong to the authenticated game, not to the current wind or to a preference.
 extension MiaiIntegrationTests {
-    private func waitForModel(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while !condition(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(condition(), "Model state did not settle", file: file, line: line)
-    }
-
     func testAuthenticatedGameModesAndMalformedConfig() throws {
         // GameConfig.mode.mode and GameConfig.meta.mode_id use different tables.
         func raw(_ input: [LiqiField]) -> [ProtobufBlock] {
@@ -957,9 +949,31 @@ extension MiaiIntegrationTests {
         XCTAssertEqual(GameRecorder.recordedGames(in: folder).count, 4)
     }
 
+    // The coordinator publishes one response after each event, including
+    // errors. Count completed snapshots independently of the state under test.
+    @MainActor private final class OpeningResponses: BotResponseObserving {
+        private(set) var count = 0
+        private(set) var completed = XCTestExpectation(description: "Opening processed")
+        nonisolated deinit {}
+        func botDidRespond() {
+            count += 1
+            if count == 2 { completed.fulfill() }
+        }
+        func botDidReset() {
+            count = 0
+            completed = XCTestExpectation(description: "Opening processed")
+        }
+        func sessionDidChange() {}
+        func roundDidBegin() {}
+        func roundDidEnd() {}
+        func gameDidEnd() {}
+    }
+
     func testTemporaryLengthBelongsOnlyToLiveGame() async throws {
         let game = GameStore()
         let host = NakiWebCoordinator(store: game)
+        let responses = OpeningResponses()
+        host.observer = responses
         let seed = try store()
         let selection = Selection()
         selection.value.use(try seed.resolve(.fourPlayerH))
@@ -975,12 +989,20 @@ extension MiaiIntegrationTests {
                 intake.afterPendingEvents { done.resume() }
             }
         }
+        func finishOpening(file: StaticString = #filePath, line: UInt = #line) async {
+            // The intake barrier schedules a separate consumer. Each new bot
+            // must finish both start_game and start_kyoku before we read it.
+            let result = await XCTWaiter.fulfillment(of: [responses.completed], timeout: 20)
+            XCTAssertEqual(result, .completed, "Timed out waiting for bot responses", file: file, line: line)
+            XCTAssertEqual(responses.count, 2, file: file, line: line)
+        }
         var header = opening(false)[0]
         header[MJAIEventKey.matchLength] = nil
         let round = opening(false)[1]
         await accept(header)
-        send(round)
-        try await waitForModel { game.botStatus.localAnalysis == .needsLength("4p-H") }
+        await accept(round)
+        await finishOpening()
+        XCTAssertEqual(game.botStatus.localAnalysis, .needsLength("4p-H"))
         let scope = try XCTUnwrap(game.matchScope)
         guard host.eventStream.matchScope == scope else {
             return XCTFail("The UI did not receive the active game identity")
@@ -997,7 +1019,8 @@ extension MiaiIntegrationTests {
         guard host.eventStream.matchLength == .south, host.bot.generation != previous else {
             return XCTFail("The temporary rule should immediately restart the current model")
         }
-        try await waitForModel { game.botStatus.localAnalysis.downloaded != nil }
+        await finishOpening()
+        XCTAssertEqual(game.botStatus.localAnalysis.downloaded?.info.modelID, "4p-H")
         XCTAssertEqual(game.botStatus.matchLength, .south)
         XCTAssertEqual(game.botStatus.loadedModel?.info.modelID, "4p-H")
         let after = host.bot.generation
@@ -1012,13 +1035,15 @@ extension MiaiIntegrationTests {
               host.bot.generation != after else {
             return XCTFail("Reconnecting without rules must preserve the choice and rebuild the model")
         }
-        try await waitForModel { game.botStatus.matchLength == .south }
+        await finishOpening()
+        XCTAssertEqual(game.botStatus.matchLength, .south)
         resumed[MJAIEventKey.matchLength] = "east"
         await accept(resumed)
         guard host.eventStream.matchLength == .east else {
             return XCTFail("The authoritative rule must replace the temporary choice")
         }
-        try await waitForModel { game.botStatus.matchLength == .east }
+        await finishOpening()
+        XCTAssertEqual(game.botStatus.matchLength, .east)
         XCTAssertEqual(game.matchScope, scope)
         resumed[MJAIEventKey.matchLength] = nil
         resumed[MJAIEventKey.invalidLength] = true
@@ -1026,7 +1051,8 @@ extension MiaiIntegrationTests {
         guard host.eventStream.matchLength == nil else {
             return XCTFail("Conflicting game rules must clear the previous match length")
         }
-        try await waitForModel { game.botStatus.localAnalysis == .needsLength("4p-H") }
+        await finishOpening()
+        XCTAssertEqual(game.botStatus.localAnalysis, .needsLength("4p-H"))
         await accept(header)
         XCTAssertNotEqual(try XCTUnwrap(game.matchScope), scope)
         await host.specifyLength(.south, for: scope)
@@ -1058,7 +1084,8 @@ extension MiaiIntegrationTests {
         let four = try seed.resolve(.fourPlayer)
         let alt = try seed.resolve(.fourPlayerH)
         let three = try seed.resolve(.threePlayer)
-        try await waitForModel { !library.inspecting }
+        await library.waitUntilIdle()
+        XCTAssertFalse(library.inspecting)
         XCTAssertEqual(library.installedCount, 3)
         XCTAssertEqual(Set(library.installed(players: 4).map(\.modelID)), ["4p", "4p-H"])
         XCTAssertEqual(library.installed(players: 3).map(\.modelID), ["3p"])
@@ -1312,7 +1339,8 @@ extension MiaiIntegrationTests {
         let controller = LocalModelSelection()
         let alt = try seed.resolve(.fourPlayerH)
         settings.localModels.use(try seed.resolve(.fourPlayer))
-        try await waitForModel { !library.inspecting }
+        await library.waitUntilIdle()
+        XCTAssertFalse(library.inspecting)
         XCTAssertTrue(library.installed(players: 4).contains(alt))
         let receipt = location.appendingPathComponent("4p-H-fp32/active/receipt.json")
         try fs.removeItem(at: receipt)
@@ -1325,7 +1353,7 @@ extension MiaiIntegrationTests {
         XCTAssertNil(controller.verifying)
         XCTAssertEqual(settings.localModels.yonma, "4p")
         // Refresh keeps the previous inspection visible until its replacement arrives.
-        try await waitForModel { !library.installed(players: 4).contains(alt) }
+        await library.waitUntilIdle()
         XCTAssertFalse(library.installed(players: 4).contains(alt))
         XCTAssertEqual(library.installedCount, 2)
         XCTAssertNotNil(try original.resolve(.fourPlayerH))
