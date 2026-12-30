@@ -12,6 +12,8 @@
 
 ## 本機模型變更
 
+在隔離的 Naki 副本把 `MIAI_SDK_ROOT` 指向鎖檔對應的 MiaiCoreML 原始碼，執行 `python3 -B scripts/test_miai_mutations.py`。判讀異變時，等待逾時與斷言失敗同時出現的案例仍需重測。
+
 1. 依 [MiaiCoreML 驗收指南](https://github.com/Sunalamye/MiaiCoreML/blob/v0.2.0/docs/VALIDATION.md) 準備隔離測試目錄、三份已驗證的 FP32 模型與確切套件提交。先跑正常基準及完整異變測試。測試前後都要核對清單、版本與檔案摘要。缺少測試模型時 XCTest 會跳過部分測試，不能當成發行驗收。
 2. 先發布有變更的伴生套件。由 GitHub 重新解析三個套件，核對鎖檔及實際 checkout，不沿用本機映射。若清單有變更，核對正式網址上的簽章、版本和模型契約，逐項下載、安裝並在斷網下重用。模型與 SDK 的標籤獨立。
 3. 在測試 scheme 指定 `NAKI_MIAI_FIXTURE_DIR`、`NAKI_TEST_RUN_ID`（獨立 UUID）、測試用鑰匙圈與暫存家目錄，使用正式依賴跑整套 `NakiTests`。確認無跳過、無失敗，再核對異變證據與最終版本。JavaScript 回歸需同時將 `NAKI_PLUGINS_DIR` 指向 naki-plugins，並將此目錄傳入 `plugin-regression.cjs`。

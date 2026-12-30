@@ -160,12 +160,17 @@ def run_tests(folder, setup, log, selection):
     for directory in (setup["home"]/"Library/Caches", build/"Logs/Test"):
         if directory.exists():
             shutil.rmtree(directory)
+    return classify_tests(run, text, tests)
+
+
+def classify_tests(run, text, tests):
     status = classify_host(run, text)
     # An XCTest readiness deadline can fail with code 65 and a normal assertion.
     # It is still inconclusive, even if another assertion failed in the same run.
     if status == "detected" and any(
             "error: -[NakiTests." in line and any(reason in line.lower() for reason in (
-                "model state did not settle", "asynchronous wait failed", "timed out waiting"))
+                "model state did not settle", "asynchronous wait failed", "timed out waiting",
+                "time limit exceeded", "未及時進入預期狀態", "延遲未開始", "等待逾時", "等待超時"))
             for line in text.splitlines()):
         status = "timeout"
     if status in ("survived", "detected") and run["cases"] != tests:

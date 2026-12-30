@@ -192,6 +192,25 @@ final class AutoPlayEngineTests: XCTestCase {
         XCTAssertTrue(condition(), "未及時進入預期狀態")
     }
 
+    // Observe the cycle itself. An immediate send or early return must reach the
+    // caller's countdown assertion without expiring a wait for a missing timer.
+    private func startDecision(_ engine: AutoPlayEngine,
+                               _ operation: @escaping @MainActor () async -> AutoPlayCycle) async throws
+        -> Task<AutoPlayCycle, Never> {
+        var finished = false
+        let run = Task { @MainActor in
+            defer { finished = true }
+            return await operation()
+        }
+        do {
+            try await waitForDelayCondition { finished || engine.state != .idle }
+            return run
+        } catch {
+            run.cancel()
+            throw error
+        }
+    }
+
     func testExpiryHandlesRegistrationRaceAndUnregistersTimers() async {
         let store = LiqiOperationStore()
         let old = discardSnapshot(store)
@@ -1754,8 +1773,8 @@ extension AutoPlayEngineTests {
             let engine = AutoPlayEngine(store: store, sender: sender, timing: cfg, context: {
                 .init(mode: .auto, recommendations: rows, seat: 0, recommendationsOplistSequence: op.sequence)
             }, onCountdown: { published.append($0) }, onStallChanged: { value in if let value { stalls.append(value) } })
-            let run = Task { manual ? await engine.runManualCycle(delay: 0.85) : await engine.runCycle() }
-            try await waitForDelayCondition { engine.countdown != nil }
+            let run = try await startDecision(engine) { manual ? await engine.runManualCycle(delay: 0.85) : await engine.runCycle() }
+            defer { run.cancel() }
             let timer = try XCTUnwrap(engine.countdown)
             XCTAssertEqual(published, [timer])
             XCTAssertEqual(timer.sequence, op.sequence)
@@ -1817,8 +1836,8 @@ extension AutoPlayEngineTests {
         var last: UUID?
         for reason in ["replacement", "handled", "clear", "round", "mode", "game", "stop", "cancel"] {
             let first = discardSnapshot(store)
-            let job = Task { await engine.runCycle() }
-            try await waitForDelayCondition { engine.countdown != nil }
+            let job = try await startDecision(engine) { await engine.runCycle() }
+            defer { job.cancel() }
             let timer = try XCTUnwrap(engine.countdown)
             XCTAssertEqual(timer.sequence, first.sequence)
             if let last {
@@ -1840,8 +1859,9 @@ extension AutoPlayEngineTests {
                 XCTAssertFalse(engine.cancelCountdown(timer.id))
                 XCTAssertNil(engine.countdown)
             }
-            try await waitForDelayCondition { engine.state == .idle && engine.countdown == nil }
             let result = await job.value
+            XCTAssertEqual(engine.state, .idle)
+            XCTAssertNil(engine.countdown)
             XCTAssertEqual(result.outcome, .notSent(reason: ["replacement","handled","clear"].contains(reason)
                 ? "stale_oplist" : "cancelled"))
             XCTAssertFalse(engine.cancelCountdown(timer.id))
@@ -1911,8 +1931,8 @@ extension AutoPlayEngineTests {
             cfg.waitPolicy = .init(animationAllowance: 0, cancellationWindow: 0.1)
             let engine = AutoPlayEngine(store: store, sender: sender, timing: cfg, context: { ctx })
             let now = snapshot.capturedAt.addingTimeInterval(9)
-            let job = Task { await engine.runCycle(now: now) }
-            try await waitForDelayCondition { engine.countdown != nil }
+            let job = try await startDecision(engine) { await engine.runCycle(now: now) }
+            defer { job.cancel() }
             let timer = try XCTUnwrap(engine.countdown)
             ctx.recommendations = [.init(tile: "2m", probability: 1, actionType: .discard)]
             engine.recommendationsDidChange()
@@ -2049,9 +2069,8 @@ extension AutoPlayEngineTests {
         defer { engine.stop() }
         let first = tsumoSnapshot(operations)
         game.autoPlayMode = .auto
-        let run = Task { await engine.runCycle(now: first.capturedAt) }
+        let run = try await startDecision(engine) { await engine.runCycle(now: first.capturedAt) }
         defer { run.cancel() }
-        try await waitForDelayCondition { engine.countdown != nil }
         let shown = try XCTUnwrap(game.autoPlayCountdown)
         XCTAssertEqual(shown, engine.countdown)
         XCTAssertEqual(shown.duration, 2.5, accuracy: 0.001)
@@ -2072,9 +2091,8 @@ extension AutoPlayEngineTests {
         game.apply(controller: runtime.coordinator.bot)
         XCTAssertFalse(game.awaitingPlayer)
         XCTAssertNotEqual(game.statusMessage, L10n.text("已取消本次自動操作，請手動操作。"))
-        let second = Task { await engine.runCycle() }
+        let second = try await startDecision(engine) { await engine.runCycle() }
         defer { second.cancel() }
-        try await waitForDelayCondition { engine.countdown != nil }
         let replacement = try XCTUnwrap(game.autoPlayCountdown)
         XCTAssertNotEqual(replacement.id, shown.id)
         actions.cancelAutoPlay(shown.id)
