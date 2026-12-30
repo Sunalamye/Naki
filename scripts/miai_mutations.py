@@ -115,22 +115,32 @@ def prepare(folder):
     # library and the per-test model cache cleared after each invocation.
     resolver = folder.parent/"resolve-home"
     resolver.mkdir()
-    params = {"CFFIXED_USER_HOME": str(home), "NAKI_UI_TEST_KEYCHAIN_SERVICE": "org.naki.miai.qa."+uuid4().hex,
-              "NAKI_MIAI_FIXTURE_DIR": str(fixture), "NAKI_TEST_RUN_ID": str(uuid4())}
-    variables = "".join(f'<EnvironmentVariable key={quoteattr(k)} value={quoteattr(v)} isEnabled="YES" />'
-                        for k, v in params.items())
-    scheme = folder/SCHEME
-    xml = scheme.read_text()
+    xml = (folder/SCHEME).read_text()
     assert "NAKI_UI_TEST_KEYCHAIN_SERVICE" not in xml and xml.count("</TestAction>") == 1
     xml = xml.replace('shouldUseLaunchSchemeArgsEnv = "YES"', 'shouldUseLaunchSchemeArgsEnv = "NO"')
-    scheme.write_text(xml.replace("</TestAction>", f"<EnvironmentVariables>{variables}</EnvironmentVariables></TestAction>"))
     config = folder.parent/"host.xcconfig"
     config.write_text("PRODUCT_BUNDLE_IDENTIFIER = org.naki.miai.qa.t"+uuid4().hex+
                       ".$(TARGET_NAME:rfc1034identifier)\nINFOPLIST_KEY_LSUIElement = YES\n")
-    return dict(packages=isolated, home=home, pins=pins, resolver=resolver, config=config)
+    return dict(packages=isolated, home=home, pins=pins, resolver=resolver, config=config,
+                scheme=xml, fixture=fixture)
+
+
+def isolated_scheme(folder, setup, log):
+    # cfprefsd can outlive a process. Never let a previous mutation supply
+    # another process's autoplay mode, even if the previous test crashed.
+    run_id = uuid4()
+    params = {"CFFIXED_USER_HOME": str(setup["home"]), "NAKI_UI_TEST_KEYCHAIN_SERVICE": "org.naki.miai.qa."+uuid4().hex,
+              "NAKI_MIAI_FIXTURE_DIR": str(setup["fixture"]), "NAKI_TEST_RUN_ID": str(run_id)}
+    variables = "".join(f'<EnvironmentVariable key={quoteattr(k)} value={quoteattr(v)} isEnabled="YES" />'
+                        for k, v in params.items())
+    xml = setup["scheme"].replace("</TestAction>", f"<EnvironmentVariables>{variables}</EnvironmentVariables></TestAction>")
+    with log.with_suffix(".suite").open("x") as receipt:
+        receipt.write("naki.tests.host."+str(run_id).upper()+"\n")
+    (folder/SCHEME).write_text(xml)
 
 
 def run_tests(folder, setup, log, selection):
+    isolated_scheme(folder, setup, log)
     build = folder.parent/"DerivedData"
     tests = sorted({"test"+x for x in selection})
     cmd = ["xcodebuild", "test", "-project", BUNDLE, "-scheme", "Naki", "-derivedDataPath", build,
