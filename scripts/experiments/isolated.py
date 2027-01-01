@@ -105,14 +105,22 @@ class Bundle:
 
 def selection(profiles, item, inputs, changed=None):
     path = Path(item.file).name
-    if (set(profiles) != set(ALL) or path not in inputs or (changed is not None and changed != {item.file})):
+    if (not isinstance(profiles, dict) or set(profiles) != set(ALL) or path not in inputs
+            or item.file not in (m.RULE, m.OPERATIONS, m.POLICY)
+            or (changed is not None and changed != {item.file})):
         return ALL
     found = []
+    expected = digest(inputs)
+    limit = len(inputs[path].splitlines())
     for name in ALL:
         profile = profiles[name]
-        if path not in profile["coverage"] or profile["digest"] != digest(inputs):
+        if not isinstance(profile, dict) or profile.get("digest") != expected:
             return ALL
-        if item.line in profile["coverage"][path]:
+        coverage = profile.get("coverage")
+        lines = coverage.get(path) if isinstance(coverage, dict) else None
+        if not isinstance(lines, list) or any(type(n) is not int or not 1 <= n <= limit for n in lines):
+            return ALL
+        if item.line in lines:
             found.append(name)
     # No dynamic coverage, no evidence to prune.
     return found or ALL
@@ -187,7 +195,14 @@ def compiled(work, out, raw, items, original_run):
     ref = original_run["runs"]
     compare(ref, results["runs"], IDS)
     profiles = original_run["profiles"]
-    selected = {p.id:selection(profiles, p, files) for p in items}
+    projected_paths = {Path(key).name:key for key in raw}
+    require(len(projected_paths) == len(raw), "Ambiguous projected file")
+    selected = {}
+    for p in items:
+        edited = materialize(raw, p)
+        changed = {projected_paths.get(name, name) for name in files.keys() | edited.keys()
+                   if edited.get(name) != files.get(name)}
+        selected[p.id] = selection(profiles, p, files, changed)
     filtered = measured(lambda p:bundle.run("selected-"+p.id, selected[p.id], active=p.id), items)
     compare(ref, filtered["runs"], IDS)
     real = measured(lambda p:bundle.run("wall-"+p.id, active=p.id, wall=True), items)
@@ -199,9 +214,10 @@ def compiled(work, out, raw, items, original_run):
     fallback = [selection({}, item, files),
                 selection(profiles, item, {**files, "New.swift":""}),
                 selection(profiles, item, files, {item.file,"other.swift"}),
-                selection({k:dict(v,coverage={}) for k,v in profiles.items()}, item, files)]
+                selection({k:dict(v,coverage={}) for k,v in profiles.items()}, item, files),
+                selection({**profiles,ALL[-1]:None}, item, files)]
     require(all(x == ALL for x in fallback), "Unsafe coverage fallback")
-    unknown = bundle.run("unknown", fallback[2], active=item.id)
+    unknown = bundle.run("unknown", fallback[-1], active=item.id)
     compare(ref, {item.id:unknown}, [item.id])
     try:
         bundle.run("combined", active=",".join(IDS[:2]))
@@ -214,6 +230,8 @@ def compiled(work, out, raw, items, original_run):
     bundle.check()
     return bundle, dict(build=build, full=results, totalIncludingBuild=total, selected=filtered, wallClock=real,
                          fallbackChecks=len(fallback), fallbackExecuted=unknown["cases"])
+
+
 def workers(template, out, items, reference, count, repeats=3):
     """Independent bundles, processes, homes, caches and profiles. No application host."""
     from statistics import median

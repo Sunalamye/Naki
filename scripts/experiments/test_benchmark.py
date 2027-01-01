@@ -22,6 +22,11 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(selection(rows,item,data,changed), ALL)
         self.assertEqual(selection(rows,replace(item,line=0),data), ALL)
         self.assertEqual(selection(rows,item,{**data,"new":"modified"}), ALL)
+        for damaged in (None, {}, {"coverage": {}}, dict(coverage={file:None},digest=digest(data)),
+                        dict(coverage={file:[False]},digest=digest(data)),
+                        dict(coverage={file:[item.line, "unknown"]},digest=digest(data))):
+            self.assertEqual(selection({**rows, ALL[2]:damaged}, item, data), ALL)
+        self.assertEqual(selection(rows, replace(item,file="elsewhere/"+file), data), ALL)
         del rows[ALL[2]]
         self.assertEqual(selection(rows,item,data), ALL)
 
