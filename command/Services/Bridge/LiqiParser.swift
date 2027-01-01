@@ -88,12 +88,15 @@ class LiqiParser {
         let gameUUID: String?
         let matchID: UUID?
         let passSequence: UInt64?
-        // A response has no method. An overlapping key remains ambiguous
-        // until every outstanding reply has arrived, including any later reuse.
-        var ambiguousReplies: Int?
+    }
+    // 回覆沒有方法名。重號和已失效的同步只保留待排空筆數，
+    // 不保留可被下一手誤用的座位、牌局或操作授權。
+    private enum PendingReply {
+        case request(PendingRequest)
+        case draining(Int)
     }
     private(set) var acceptedPass: UInt64?
-    private var pendingRequests: [PendingKey: PendingRequest] = [:]
+    private var pendingRequests: [PendingKey: PendingReply] = [:]
 
     /// 僅供橋接器比對本次 authGame 回覆。不把對局識別碼加進回覆、MJAI 或錄影。
     private(set) var matchedGameUUID: String?
@@ -238,16 +241,8 @@ class LiqiParser {
         liqiLog("[LiqiParser] parseRequest msgId=\(msgId), method: \(method)")
 
         let key = PendingKey(socketId: socketId, msgId: msgId)
-        if var previous = pendingRequests[key] {
-            previous.ambiguousReplies = (previous.ambiguousReplies ?? 1) + 1
-            pendingRequests[key] = previous
-            if let id = previous.matchID { ObservedMatchSids.shared.matchReplied(id, accepted: false) }
-            var duplicate: [String: Any] = ["id": msgId, "type": "request", "method": method]
-            duplicate["data"] = parseInnerMessage(methodName: method, data: payload)
-            return duplicate
-        }
-
-        // 在送出時決定來源，回應時登記可能已被領走。插件區段不參與學習。
+        // 請求有方法名。即使回覆會撞號，仍能辨認客戶端實際選的場次、
+        // 取消排隊與進房。自送登記在回應時可能已被領走，須在這裡檢查。
         var matchID: UUID?
         if method == LiqiSideEffectMethods.matchStart,
            !(Int(LiqiMsgIdAllocator.pluginRangeStart)...Int(LiqiMsgIdAllocator.pluginRangeEnd)).contains(msgId) {
@@ -268,9 +263,21 @@ class LiqiParser {
 
         let parsedData = parseInnerMessage(methodName: method, data: payload)
         result["data"] = parsedData
+        if let pending = pendingRequests[key] {
+            // 不得用無法歸屬的回覆，替任一筆請求推定三麻或四麻。
+            switch pending {
+            case .request(let previous):
+                if let id = previous.matchID { ObservedMatchSids.shared.matchReplied(id, accepted: false) }
+                pendingRequests[key] = .draining(2)
+            case .draining(let remaining):
+                pendingRequests[key] = .draining(remaining + 1)
+            }
+            if let id = matchID { ObservedMatchSids.shared.matchReplied(id, accepted: false) }
+            return result
+        }
         let uuid = method == LiqiSideEffectMethods.authGame ? parsedData?["gameUuid"] as? String : nil
         let pass = passSequence(offer, method: method, payload: payload, msgId: msgId, socketId: socketId)
-        pendingRequests[key] = PendingRequest(method: method, gameUUID: uuid, matchID: matchID, passSequence: pass)
+        pendingRequests[key] = .request(PendingRequest(method: method, gameUUID: uuid, matchID: matchID, passSequence: pass))
         return result
     }
 
@@ -279,7 +286,7 @@ class LiqiParser {
 
         // RESPONSE 的 envelope 不帶方法名，只能靠 msgId 對回 REQUEST；對不上就沒得解。
         let key = PendingKey(socketId: socketId, msgId: msgId)
-        guard var request = pendingRequests.removeValue(forKey: key) else {
+        guard let pending = pendingRequests.removeValue(forKey: key) else {
             liqiLog("[LiqiParser] parseResponse: no pending request for msgId=\(msgId)"
                     + "，payload \(payload.count) bytes")
             // 重連後在途的回應可能成串到達：info 只報首次與 2 的冪次，fault 只記首次，避免洗版 /logs 與 recent
@@ -296,12 +303,13 @@ class LiqiParser {
             return nil
         }
 
-        if let count = request.ambiguousReplies {
-            if count > 1 {
-                request.ambiguousReplies = count - 1
-                pendingRequests[key] = request
-            }
+        let request: PendingRequest
+        switch pending {
+        case .draining(let remaining):
+            if remaining > 1 { pendingRequests[key] = .draining(remaining - 1) }
             return nil
+        case .request(let active):
+            request = active
         }
 
         let methodName = request.method
@@ -1196,7 +1204,12 @@ class LiqiParser {
 
     /// 前一場未回覆的同步請求不能在下一場補發局首或終局。
     func discardPendingGameSync() {
-        pendingRequests = pendingRequests.filter { !LiqiSideEffectMethods.gameSync.contains($0.value.method) }
+        for (key, pending) in pendingRequests {
+            guard case .request(let request) = pending,
+                  LiqiSideEffectMethods.gameSync.contains(request.method) else { continue }
+            // 同一連線日後可能重用編號。舊回覆抵達前不能釋出這個位置。
+            pendingRequests[key] = .draining(1)
+        }
     }
 
     private func parseLoginResponse(_ blocks: [ProtobufBlock]) -> [String: Any]? {

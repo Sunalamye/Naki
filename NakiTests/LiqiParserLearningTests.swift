@@ -204,6 +204,103 @@ extension LiqiParserLearningTests {
                                                           method: "", payload: accepted ? [] : error)), socketId: socket)
     }
 
+    func testDiscardedGameSyncCannotAnswerANewManualPass() {
+        for method in LiqiSideEffectMethods.gameSync {
+            for earlierCollision in [false, true] {
+                let parser = LiqiParser()
+                let store = LiqiOperationStore()
+                let offer = store.record(seat: 2, operations: [.init(type: .pon)], source: "ActionDiscardTile")
+                let pass = Data(LiqiRequestBuilder.cancel(channel: offer.passChannel).encoded(msgId: 111))
+                let sync = Data(LiqiEncoder.encodeRequest(method: method, fields: [], msgId: 111))
+                let reply = Data(LiqiEncoder.encodeEnvelope(type: .response, msgId: 111, method: "", payload: []))
+                XCTAssertNotNil(parser.parse(sync, socketId: 3))
+                if earlierCollision { XCTAssertNotNil(parser.parse(sync, socketId: 3)) }
+                parser.discardPendingGameSync()
+                parser.discardPendingGameSync()
+                XCTAssertNotNil(parser.parse(pass, socketId: 3, offer: offer))
+                // We cannot know which one is the old sync. No response may accept the pass.
+                for _ in 0..<(earlierCollision ? 3 : 2) {
+                    XCTAssertNil(parser.parse(reply, socketId: 3))
+                    XCTAssertNil(parser.acceptedPass)
+                }
+                XCTAssertEqual(parser.unmatchedResponseCount, 0)
+                XCTAssertNotNil(parser.parse(pass, socketId: 3, offer: offer))
+                XCTAssertNotNil(parser.parse(reply, socketId: 3))
+                XCTAssertEqual(parser.acceptedPass, offer.sequence)
+
+                // A pending pass on another connection is independent of the discarded sync.
+                XCTAssertNotNil(parser.parse(sync, socketId: 3))
+                XCTAssertNotNil(parser.parse(pass, socketId: 4, offer: offer))
+                parser.discardPendingGameSync()
+                XCTAssertNotNil(parser.parse(reply, socketId: 4))
+                XCTAssertEqual(parser.acceptedPass, offer.sequence)
+                XCTAssertNil(parser.parse(reply, socketId: 3))
+                XCTAssertNil(parser.acceptedPass)
+                XCTAssertEqual(parser.unmatchedResponseCount, 0)
+            }
+        }
+    }
+
+    func testOverlappingRequestsKeepObservationsWithoutAssigningAGame() {
+        isolateSharedObservedMatchSids(self)
+        let table = ObservedMatchSids.shared
+        let parser = LiqiParser()
+        let allocator = LiqiMsgIdAllocator.shared
+        let id = allocator.next()
+        defer { allocator.revoke(id) }
+        queue("not-a-client-choice", parser: parser, id: id)
+        XCTAssertTrue(table.observations.isEmpty)
+        allocator.revoke(id)
+        queue("client-choice", parser: parser, id: id)
+        XCTAssertEqual(table.observations.map(\.sid), ["client-choice"])
+        let saved = ObservedMatchSids.makeForTesting(defaults: table.defaultsForTesting)
+        XCTAssertEqual(saved.observations.first?.clientVersionString, "fixture")
+        let ok = Data(LiqiEncoder.encodeEnvelope(type: .response, msgId: id, method: "", payload: []))
+        XCTAssertNil(parser.parse(ok, socketId: 1))
+        XCTAssertNil(parser.parse(ok, socketId: 1))
+        table.gameDidStart(is3P: true)
+        XCTAssertNil(table.latest?.is3P)
+        queue("client-choice", parser: parser, id: id)
+        XCTAssertNotNil(parser.parse(ok, socketId: 1))
+        table.gameDidStart(is3P: false)
+        XCTAssertEqual(table.latest?.count, 2)
+        XCTAssertEqual(table.latest?.is3P, false)
+
+        // Either side of the overlap can carry the queue, or both can.
+        for pair in [(true, false), (false, true), (true, true)] {
+            table.reset()
+            let other = Data(LiqiEncoder.encodeRequest(method: ".lq.Lobby.fetchServerTime", fields: [], msgId: id))
+            for (sid, matching) in [("first", pair.0), ("second", pair.1)] {
+                if matching { queue(sid, parser: parser, id: id) }
+                else { XCTAssertNotNil(parser.parse(other, socketId: 1)) }
+            }
+            XCTAssertEqual(table.observations.map(\.sid), (pair.0 ? ["first"] : []) + (pair.1 ? ["second"] : []))
+            XCTAssertNil(parser.parse(ok, socketId: 1))
+            XCTAssertNil(parser.parse(ok, socketId: 1))
+            XCTAssertEqual(parser.unmatchedResponseCount, 0)
+            table.gameDidStart(is3P: true)
+            XCTAssertTrue(table.observations.allSatisfy { $0.is3P == nil })
+        }
+    }
+
+    func testOverlappingCancelOrRoomEntryStillEndsQueueWaiting() {
+        isolateSharedObservedMatchSids(self)
+        let table = ObservedMatchSids.shared
+        for method in LiqiSideEffectMethods.matchCancel.union(LiqiSideEffectMethods.roomEntry) {
+            table.reset()
+            let parser = LiqiParser()
+            queue("ranked", parser: parser, id: 41)
+            reply(41, parser: parser)
+            for operation in [".lq.Lobby.fetchServerTime", method] {
+                let frame = Data(LiqiEncoder.encodeRequest(method: operation, fields: [], msgId: 42))
+                XCTAssertNotNil(parser.parse(frame, socketId: 1))
+            }
+            table.gameDidStart(is3P: true)
+            XCTAssertEqual(table.observations.map(\.sid), ["ranked"])
+            XCTAssertNil(table.latest?.is3P, method)
+        }
+    }
+
     func testInterruptedQueueCannotSupplyKindForAnotherGame() {
         isolateSharedObservedMatchSids(self)
         let table = ObservedMatchSids.shared

@@ -249,6 +249,9 @@ def plan():
     resync = "LengthResyncReplacesTimerAndConsultsOnlyCurrentLiveOffer"
     tail = "OnlyMatchingTailCanRemainLiveDuringRuleChange"
     receipt = "Irc2BridgeTests/ManualPassRequiresExactLiveRequestAndSuccessfulReply"
+    collision = "LiqiParserLearningTests/OverlappingRequestsKeepObservationsWithoutAssigningAGame"
+    cancelled = "LiqiParserLearningTests/OverlappingCancelOrRoomEntryStillEndsQueueWaiting"
+    stale_sync = "LiqiParserLearningTests/DiscardedGameSyncCannotAnswerANewManualPass"
     sidebar = "ManualPassClearsOnlyTheMatchingCancelledSidebar"
     manual = "GameToolKanValidationTests/ManualMCPPassNotifiesOnlyForConfirmedCurrentOffer"
     restored = "RestoredHandsRequireCompatibleMeldsAndAvailableTiles"
@@ -260,6 +263,17 @@ def plan():
             ("dispatch", sidebar, "onPassAccepted?(sequence)", "_ = sequence"),
             ("bind", receipt, "operations.acceptManualPass(sequence)", "false"),
             ("source", receipt, "offer: offer?.seat == seat ? offer : nil", "offer: offer"),
+        ]),
+        (BRIDGE+"LiqiParser.swift", "correlation", [
+            ("observe", collision+"|ObservedMatchSidsParserTests/DoesNotLearnFromNakiOwnRequest",
+             "if method == LiqiSideEffectMethods.matchStart,", "if pendingRequests[key] == nil, method == LiqiSideEffectMethods.matchStart,"),
+            ("cancel", cancelled, "if LiqiSideEffectMethods.matchCancel.contains(method)",
+             "if pendingRequests[key] == nil, LiqiSideEffectMethods.matchCancel.contains(method)"),
+            ("retired", stale_sync, "pendingRequests[key] = .draining(1)", "pendingRequests[key] = nil"),
+            ("scope", stale_sync, "LiqiSideEffectMethods.gameSync.contains(request.method)", "true"),
+            ("overlap", collision+"|"+receipt, "pendingRequests[key] = .draining(2)", "pendingRequests[key] = .draining(1)"),
+            ("append", stale_sync+"|"+receipt, ".draining(remaining + 1)", ".draining(remaining)"),
+            ("drain", stale_sync+"|"+receipt, ".draining(remaining - 1)", ".draining(remaining)"),
         ]),
         (BRIDGE+"LiqiParser.swift", "acknowledgment", [
             ("authorize", receipt, "offer.permitsManualAction(LiqiRequestBuilder.cancel(channel: offer.passChannel))", "true"),
