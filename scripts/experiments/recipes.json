@@ -1,0 +1,206 @@
+[
+  {
+    "anchor": {
+      "nearby": [
+        "=",
+        "false",
+        "}",
+        "{",
+        "throw",
+        "Failure"
+      ],
+      "radius": 3,
+      "scope": [
+        "struct AuthGameRules",
+        "func message(_ fields: [ProtobufBlock], _ id: Int)"
+      ]
+    },
+    "probe": {
+      "after": "guard !complete else",
+      "area": "rules",
+      "before": "guard complete else",
+      "column": 9,
+      "file": "command/Services/Bridge/MatchLength.swift",
+      "id": "rules-corrupt",
+      "line": 67,
+      "test": "AuthenticatedGameModesAndMalformedConfig"
+    },
+    "sourceSHA256": "e46a3c27538df4763a9e9bd7044aac44e29de7dbdd27db52d875e22922e81449"
+  },
+  {
+    "anchor": {
+      "nearby": [
+        "mode",
+        "==",
+        "nil",
+        "modeID",
+        "==",
+        "nil"
+      ],
+      "radius": 3,
+      "scope": [
+        "struct AuthGameRules",
+        "var isMissing"
+      ]
+    },
+    "probe": {
+      "after": "||",
+      "area": "rules",
+      "before": "&&",
+      "column": 39,
+      "file": "command/Services/Bridge/MatchLength.swift",
+      "id": "MatchLength-027-039",
+      "line": 27,
+      "test": "AuthenticatedGameModesAndMalformedConfig"
+    },
+    "sourceSHA256": "e46a3c27538df4763a9e9bd7044aac44e29de7dbdd27db52d875e22922e81449"
+  },
+  {
+    "anchor": {
+      "nearby": [
+        ":",
+        "sequence",
+        ")",
+        "sending",
+        "=",
+        "attempt"
+      ],
+      "radius": 3,
+      "scope": [
+        "class LiqiOperationStore",
+        "func beginAttempt(_ sequence: UInt64, automatic: Bool = false)"
+      ]
+    },
+    "probe": {
+      "after": "attemptedSequence = sequence",
+      "area": "lifecycle",
+      "before": "if automatic { attemptedSequence = sequence }",
+      "column": 9,
+      "file": "command/Services/Bridge/LiqiOperationStore.swift",
+      "id": "lifecycle-manual",
+      "line": 461,
+      "test": "AutoPlayEngineTests/ManualAttemptDoesNotClaimAutomaticCancellation"
+    },
+    "regression": {
+      "commit": "438eed8f3ee805b4efcec1b398384fc063d74aaf",
+      "previousBodySHA256": "8e4c8380e62b411f45b48e0982871ed4d147be48016ab186941dde70f9c33e8c",
+      "previousStatement": "attemptedSequence = sequence",
+      "scope": "beginAttempt",
+      "test": "AutoPlayEngineTests/ManualAttemptDoesNotClaimAutomaticCancellation"
+    },
+    "sourceSHA256": "1748cc3adac51195168e360a63e11c9d7275e06d59e228f79c2c8db9062eaa37"
+  },
+  {
+    "anchor": {
+      "nearby": [
+        ":",
+        "sequence",
+        ")",
+        "sending",
+        "=",
+        "attempt"
+      ],
+      "radius": 3,
+      "scope": [
+        "class LiqiOperationStore",
+        "func beginAttempt(_ sequence: UInt64, automatic: Bool = false)"
+      ]
+    },
+    "probe": {
+      "after": "attemptedSequence = automatic ? sequence : nil",
+      "area": "lifecycle",
+      "before": "if automatic { attemptedSequence = sequence }",
+      "column": 9,
+      "file": "command/Services/Bridge/LiqiOperationStore.swift",
+      "id": "lifecycle-preserve",
+      "line": 461,
+      "test": "AutoPlayEngineTests/ManualAttemptDoesNotClaimAutomaticCancellation"
+    },
+    "sourceSHA256": "1748cc3adac51195168e360a63e11c9d7275e06d59e228f79c2c8db9062eaa37"
+  },
+  {
+    "anchor": {
+      "nearby": [
+        ".",
+        "maximum",
+        ",",
+        ")",
+        ")",
+        "let"
+      ],
+      "radius": 3,
+      "scope": [
+        "struct AutoPlayWaitPolicy",
+        "func duration(for snapshot: LiqiOperationSnapshot, now: Date,\n                  requested: TimeInterval, manual: Bool)",
+        "var budget"
+      ]
+    },
+    "probe": {
+      "after": "total - elapsed",
+      "area": "delay",
+      "before": "total - elapsed - ActionDelayModel.deadlineMargin",
+      "column": 52,
+      "file": "command/Services/Bot/AutoPlayCountdown.swift",
+      "id": "delay-margin",
+      "line": 15,
+      "test": "AutoPlayEngineTests/CountdownPolicyUsesAnimationAgeAndDeadline"
+    },
+    "sourceSHA256": "fe7f719b347418214ca180689d31030d2039784c5aa48c53789c857fff7f2c54"
+  },
+  {
+    "anchor": {
+      "nearby": [
+        "(",
+        "by",
+        ":",
+        ")",
+        "}",
+        "func"
+      ],
+      "radius": 3,
+      "scope": [
+        "struct AutoPlayCountdown",
+        "var deadline"
+      ]
+    },
+    "probe": {
+      "after": ".seconds(duration + 1)",
+      "area": "delay",
+      "before": ".seconds(duration)",
+      "column": 64,
+      "file": "command/Services/Bot/AutoPlayCountdown.swift",
+      "id": "delay-deadline",
+      "line": 32,
+      "test": "AutoPlayEngineTests/CountdownPolicyUsesAnimationAgeAndDeadline"
+    },
+    "sourceSHA256": "fe7f719b347418214ca180689d31030d2039784c5aa48c53789c857fff7f2c54"
+  },
+  {
+    "anchor": {
+      "nearby": [
+        ">",
+        "0",
+        "?",
+        ":",
+        "0",
+        "}"
+      ],
+      "radius": 3,
+      "scope": [
+        "struct AutoPlayCountdown",
+        "func progress(at now: ContinuousClock.Instant)"
+      ]
+    },
+    "probe": {
+      "after": "1 - remaining(at: now) / duration",
+      "area": "delay",
+      "before": "remaining(at: now) / duration",
+      "column": 24,
+      "file": "command/Services/Bot/AutoPlayCountdown.swift",
+      "id": "delay-progress",
+      "line": 40,
+      "test": "AutoPlayEngineTests/CountdownPolicyUsesAnimationAgeAndDeadline"
+    },
+    "sourceSHA256": "fe7f719b347418214ca180689d31030d2039784c5aa48c53789c857fff7f2c54"
+  }
+]
