@@ -1,5 +1,14 @@
 # Naki 驗證紀錄
 
+## 2027-01-01　Miai、重連與自動操作
+
+這輪從 `v2.22.0` 的 `438eed8` 開始。各元件的授權與狀態轉移見[轉換矩陣](docs/decision-lifecycle.md)，重現與修正依據見[開發紀錄](docs/archive/notes/decision-lifecycle-implementation-notes.md)。
+
+- **已重現**　刪除 Bot 後舊倒數仍能送出。手動要求失敗後，同一手無法取消自動操作。臨時指定賽制時，重播還會略過當前決策的雲端推論。已受理的手動跳過可能留著舊推薦。以上用受控送出端、合成封包和本機攔截器重現。
+- **賽制與錄影**　依整場直接模式或段位對照表自動辨識東風和半莊。相同身分、座位和桌型的特殊房重連可保留本場答案。損壞、矛盾或跨場的資料不可繼承。暫定規則允許複盤時重選。含重連快照的牌譜先檢查可還原的牌局，再按每手實際引擎報告來源。
+- **開發驗證**　以候選 SDK 和隔離主程式做過一輪 1,390 項單元測試。測試名單、原始碼及異變選擇在開發中仍有調整。正式驗收須在固定提交重跑，依[發版指引](.claude/skills/release-manager/references/reference.md)重讀完整測試、異變證據及安裝包。舊版測試與加速實驗均不折抵。套件結果見 [MiaiCoreML 0.2.1 驗收](https://github.com/Sunalamye/MiaiCoreML/blob/main/reports/validation-0.2.1.md)。
+- **未驗證**　真實伺服器在不同房型的重連封包、出牌動畫完成時刻、第三方雲端 422 的原因與 iOS 裝置執行狀況。沒有以真人對局測試。
+
 ## 2026-12-28　重連、配桌與動作確認
 
 這一輪以 `main@33af703` 和先前尚未提交的修改為起點。最新結果見[重連、動作確認與桌面顯示](docs/archive/notes/restore-and-action-implementation-notes.md)，協定欄位與快照限制見[技術說明](docs/majsoul-unity-protocol.md)。
