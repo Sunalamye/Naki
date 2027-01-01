@@ -41,8 +41,17 @@ def output(*cmd, allow_error=False):
 
 def check_production_binary(binary):
     content = binary.read_bytes()
-    require(not any(key in content for key in (b"PROBE_MUTANT", b"PROBE_ACTIVE ", b"PROBE_TIME", b"CLOCK_TRACE ")),
+    require(not any(key in content for key in (b"PROBE_MUTANT", b"PROBE_ACTIVE ", b"PROBE_RUN ", b"PROBE_TIME", b"CLOCK_TRACE ")),
             "Test-only mutation or clock code linked into the app")
+
+
+def check_payload_path(relative):
+    path = Path(relative.casefold())
+    require(path.suffix not in {".aar", ".env", ".p8", ".p12", ".pem", ".xctest", ".xctestrun", ".xcresult",
+                                ".profraw", ".profdata"}
+            and path.name not in {".env", "catalog-v1.cache", "v1.sig", "catalog.json", "network.mlmodelc", "recipes.json"}
+            and path.parts[-2:] != ("catalog", "v1.json") and not path.name.endswith(".debug.dylib"),
+            "Unexpected model, credential or test content in "+relative)
 
 
 def app_manifest(app, platform, version):
@@ -82,9 +91,7 @@ def app_manifest(app, platform, version):
         relative = item.relative_to(app).as_posix()
         if item.suffix.lower() in {".safetensors", ".mlmodelc"}:
             require(relative in builtin or relative+"/weights/weight.bin" in builtin, "Unexpected model "+relative)
-        require(item.suffix.lower() not in {".aar", ".env", ".p8", ".p12", ".pem", ".xctest", ".profraw", ".profdata"} and
-                item.name not in ("catalog-v1.cache", "v1.sig", "catalog.json", "Network.mlmodelc", "recipes.json"),
-                "Unexpected model, credential or test content in "+relative)
+        check_payload_path(relative)
         if item.is_symlink():
             require(item.resolve(strict=True).is_relative_to(app.resolve()), "Link outside application")
             files[relative] = ["link", os.readlink(item)]

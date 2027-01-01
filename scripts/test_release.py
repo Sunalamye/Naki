@@ -106,10 +106,18 @@ class GateTests(unittest.TestCase):
             binary = Path(temp)/"Naki"
             binary.write_bytes(b"Contents/MacOS/Naki")
             distribution.check_production_binary(binary)
-            for marker in (b"PROBE_MUTANT", b"PROBE_ACTIVE ", b"PROBE_TIME", b"CLOCK_TRACE "):
+            for marker in (b"PROBE_MUTANT", b"PROBE_ACTIVE ", b"PROBE_RUN ", b"PROBE_TIME", b"CLOCK_TRACE "):
                 binary.write_bytes(b"\x00"+marker+b"\x00")
                 with self.assertRaises(ValueError):
                     distribution.check_production_binary(binary)
+
+    def test_payload_blocks_remote_catalog_and_disposable_test_outputs(self):
+        for relative in ("ai/Catalog/V1.json", "Model/catalog-v1.cache", "Resources/v1.sig", "Data/Miai.aar",
+                         "Code/Build.xctestrun", "Naki.debug.dylib", "Debug/foo.xcresult", "Data/.env", "user.env"):
+            with self.subTest(relative=relative), self.assertRaises(ValueError):
+                distribution.check_payload_path(relative)
+        for relative in ("Data/Config/v1.json", "Resources/Info.plist", "Contents/MacOS/Naki"):
+            distribution.check_payload_path(relative)
 
     def test_mount_always_detaches_after_failure_or_signal(self):
         with TemporaryDirectory() as tmp:
