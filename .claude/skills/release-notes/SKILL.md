@@ -13,10 +13,12 @@ Naki 每個 release 的說明都照同一個模板，使用者在任何一版都
 
 ```bash
 S=.claude/skills/release-notes/scripts
-bash $S/draft-notes.sh <prev-tag> [<ref>] > notes.md   # 依 commit 前綴初分的骨架，含 TODO
+bash "$S/draft-notes.sh" "$PREV_TAG" HEAD > "$NOTES"   # 在 Git 工作樹外起稿，逐條核實
 # 人工整理：摘要、改寫每一條、補已知限制、核對下載表
-python3 $S/lint-notes.py notes.md                      # 非零退出就改到過
-bash .claude/skills/release-manager/scripts/release.sh <version> --yes --notes-file notes.md
+# 兩個標籤都已存在時可直接檢查。正式發布指令會先在私有副本建立暫時標籤做相鄰檢查。
+python3 "$S/lint-notes.py" "$NOTES"
+bash .claude/skills/release-manager/scripts/release.sh "$VERSION" --publish \
+  --evidence "$EVIDENCE" --out "$DIST" --notes-file "$NOTES"
 ```
 
 草稿只是 commit 標題的分類，**不是成品**；每條都要改寫成使用者看得到的影響，並刪掉所有 `TODO`（lint 會擋）。

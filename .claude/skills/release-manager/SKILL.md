@@ -1,188 +1,49 @@
 ---
 name: release-manager
-description: Build, package, tag, and release Naki app to GitHub. Use when the user asks to "release", "publish", "tag", "build DMG/ZIP", or "upgrade version". Handles the complete release workflow from build to GitHub release creation.
+description: Build, verify, package and release the macOS and iOS versions of Naki. Use when preparing a candidate, DMG, ZIP, IPA, version upgrade or GitHub release.
 allowed-tools: Read, Glob, Grep, Write, Edit, Bash
 ---
 
-# Release Manager Skill
+# 發布 Naki
 
-把 Naki 發到 GitHub（build → package → tag → push → release）。**2026-08-02 硬化版**：
-把上一次真實發布踩到的坑固化進來，之後照這份跑就不用重試。
+只在使用者授權的範圍內執行。製作安裝包和公開發布是兩個分開的動作。使用者只要試包時，停在 `--prepare`。`--yes` 只略過終端確認。
 
-## 一句話流程
+## 先決定範圍
 
-```bash
-# 先過「發布前決策 gate」（見下）、先把 release notes 寫好，再跑：
-bash .claude/skills/release-manager/scripts/release.sh <version> --yes --notes-file notes.md
-# version 不帶 v，例如 2.7.1
+1. 從 `git status --short --branch`、`git log`、上一版 Release 和本版開發記錄確認實際差異。修正錯誤使用 patch 版，新增使用者功能使用 minor 版。影響相容性的變更先說明升級方法。
+2. 逐項查看專案與 `Package.resolved`。目前包含 MortalSwift、MCPKit、MiaiCoreML。需要連動的套件先在開發副本用候選提交驗證，再獨立完成套件驗收和發布。確認公開標籤能解析，才鎖定主程式的版本與提交。模型 2613 有獨立的發行版本與遠端清單。
+3. 在私有副本一起更新所有 `MARKETING_VERSION`、README 版本徽章與 CLAUDE.md 的 App version。MCP 讀取 App 的實際版本。正式驗收前提交並核對作者與提交者的 GitHub noreply 身分，不更改全域 Git 設定。
+4. 檢查狀態轉換表、回歸測試、異變矩陣及未驗證範圍。開發期間先跑受影響案例，固定候選提交後依[驗收指引](references/reference.md)完整重跑。
+
+## 打包與發布
+
+`EVIDENCE`、`DIST` 是原始碼外的私有目錄，`VERSION` 不帶 v。依[驗收指引](references/reference.md)設定 SDK、套件路徑、模型及外掛副本。先解析公開依賴。
+
+```sh
+RUN=.claude/skills/release-manager/scripts/release.sh
+bash "$RUN" "$VERSION" --prepare --evidence "$EVIDENCE" --out "$DIST"
+bash "$RUN" "$VERSION" --verify --evidence "$EVIDENCE" --out "$DIST"
 ```
 
-**`--notes-file` 要帶。** 沒帶不會壞，但 release 頁只會有下載表格與 changelog 連結。
-notes 怎麼寫見下面「release notes 是寫出來的」。
+`--prepare` 在全新目錄中建置兩個平台。掛載唯讀 DMG、解開 ZIP 和 IPA，核對版本、最低系統、arm64、簽署狀態、可執行檔與 App 內容。內建模型須與鎖定的 MortalSwift 相符。成功的安裝包位於 `$DIST/artifacts`。
 
-腳本會 preflight（工作樹乾淨、版本沒撞 tag、gh 授權、MortalSwift pin 提示）→ **test（NakiTests）**
-→ **bump 三處版本** → build（macOS Release + **iOS device archive**）→ package（DMG 含
-/Applications 捷徑、ZIP、**IPA**）→ commit → tag → push origin main + tag → gh release。
-**push origin main 要用戶明示授權**（全域規則）；`--yes` 只跳互動確認，不代表授權 push。
+`--verify` 重讀原始日誌和清單，檢查提交、套件、測試名單、隔離與清理紀錄、異變前後基準、逐項斷言、組件雜湊和三份安裝包。失敗就保留證據、修正原因。來源異動後使用新候選提交重新驗收。
 
-2026-08-07 修正的三件事（順序不要再改回去）：
+## 發行說明與對外操作
 
-- **bump 必須排在 build 之前。** 舊版是 build → package → bump，於是打包出去的 binary
-  帶的是**上一版**版本號。腳本自己當時還印著「版本此時還是舊號，稍後 bump」。
-  現在 build 之後會用 `PlistBuddy` 讀產物的 `CFBundleShortVersionString` 比對，
-  對不上就非零退出——同一個坑不靠人記得。
-- **測試是門禁。** 只跑 `-only-testing:NakiTests`：`-scheme Naki` 會連 `NakiUITests`
-  一起跑，而那個要啟真 App、綁 8765、載 live Majsoul WebGL（走 CDN），
-  拿它當發布門禁等於把發布綁在網路與 live 頁面上。
-- **iOS 要編一次。** `command/` 是兩個 target 共用的，而 `ContentView.swift` 的
-  `iOSLayout` 有一百多行只在 iOS 編譯；在此之前所有文件化的指令都只 build
-  `-scheme Naki`，那段程式碼一次都碰不到。`Naki-M.xcscheme` 已補進
-  `xcshareddata`（先前只靠 Xcode autocreate，clean clone 不一定有）。
+用同專案的 `release-notes` 技能起稿，先說這版對使用者最重要的改變，再列實際新增、修正和行為變更。逐條對照提交、實作紀錄與產物。保留確實存在的限制，禁止自動生成提交清單充當發行說明。
 
-2026-08-09 加的一件事：
+正式發布只在乾淨的 main、來源與驗收提交一致、已確認目標為 Sunalamye/Naki 時執行。
 
-- **iOS 產出 IPA。** 那一步從 `-sdk iphonesimulator` 的編譯驗證，換成
-  `-destination 'generic/platform=iOS'` 的 `xcodebuild archive`，因為 simulator 產物是
-  arm64-simulator，**裝不到手機上**。archive 之後把 `.app` 包成
-  `Payload/<App>.app` 再 zip 成 `dist/Naki-M.ipa`（`Payload` 這個目錄名是側載工具認的，
-  不能改），並掛進 `gh release`。IPA 走 `CODE_SIGNING_ALLOWED=NO` **刻意不簽名**——
-  Naki 沒有 App Store 管道，使用者用 AltStore / Sideloadly 自行簽名安裝。
-  archive 產物同樣做 `CFBundleShortVersionString` 比對，理由與 macOS 那道一樣：
-  IPA 的版本號沒人會去點開看。
-
-bump 之後有 `trap` 保護：任何一步失敗都會 `git checkout` 還原三個版本號檔案，
-不留下「版本已改、但沒 commit 也沒產物」的中間狀態（那會讓下次 preflight 擋下自己）。
-
-## 發錯版本號怎麼收（2026-08-09 實作過一次）
-
-2.10.0 這批含新功能（區服選擇），一開始發成了 `2.9.1`。semver 上新功能是 MINOR
-不是 PATCH，所以撤掉重發。
-
-**「別刪已 push 的 tag」是預設，不是絕對。** 那條規則保護的是「別人手上的 ref 跟遠端
-對不上」，所以刪之前先確認那個前提不成立：
-
-```bash
-gh release view v<版本> --repo Sunalamye/Naki --json assets,createdAt \
-  --jq '(.assets[] | "\(.name): 下載 \(.downloadCount) 次")'
-gh repo view Sunalamye/Naki --json forkCount --jq .forkCount
+```sh
+bash "$RUN" "$VERSION" --publish --evidence "$EVIDENCE" --out "$DIST" --notes-file "$NOTES"
 ```
 
-**下載數全 0 且 forks 0** 才刪。有任何一個資產被下載過，就別刪——改用下一個版本號。
+腳本重新驗收、在暫存副本檢查發行說明與相鄰標籤，再一次推送 main 和新標籤。核對 GitHub 草稿的內文、資產名和 SHA-256 後公開，最後從公開連結重新下載三份檔案並比對。回報提交、Release 網址、安裝包摘要、未驗證範圍及仍存在的問題。
 
-撤除的順序（release 先於 tag，否則 GitHub 上會留一個指向不存在 tag 的 release）：
+## 中斷與恢復
 
-```bash
-gh release delete v<版本> --repo Sunalamye/Naki --yes
-git push --delete origin v<版本>
-git tag -d v<版本>
-```
-
-**`chore: Release v<舊版本>` 那個 commit 留著不動。** 它已經 push 出去了，改寫已推送的
-歷史要 force push，而那是全域硬規則。版本號的真相由 tag 決定——歷史裡留一個沒有 tag
-的 release commit，比 force push 乾淨。重發之後版本序列會長成
-`2.9.0 → (2.9.1 無 tag) → 2.10.0`，那是誠實的紀錄。
-
-重發就是正常跑一次 `release.sh`：它會從 `2.9.1` bump 到 `2.10.0`，PREV_TAG 自動回到
-`v2.9.0`（因為 v2.9.1 已不存在），changelog 連結不會指向死 tag。
-
-**時間成本**：刪 tag 是幾秒鐘的事，但重發要完整跑一遍 test + 兩個 build + 打包，
-約 8–10 分鐘。「改個 tag 應該很快」在這裡不成立。
-
-## release notes 是寫出來的，不是 `git log` 倒出來的
-
-2.9.0 的第一版 notes 是機械生成的，長這樣：14 條 raw commit 標題直接倒進來
-（第一條 `chore: bump 2.9.0`），沒有摘要、沒有已知限制。點進 release 頁的人要的是
-**「這版對我有什麼差別」**跟**「檔案在哪」**——commit 標題兩者都答不出來，
-它是寫給改程式碼的人看的。
-
-所以腳本現在不生成改動清單了：`--notes-file` 帶一份寫好的 markdown 進來，
-沒帶就只有下載表格與 changelog 連結（寧可少講，也不要用雜訊充版面）。
-notes 用 `release-notes` skill 產生，並以 `python3 .claude/skills/release-notes/scripts/lint-notes.py <file>` 驗過再交給 `--notes-file`。
-
-寫的時候：
-
-- 照 `release-notes` skill 的模板：下載表在「已知限制」之後、「完整變更」之前；未簽名等安裝提醒寫進「已知限制」
-- 用**使用者看得到的差別**破題，不是用改了哪個檔案。
-  例：「iPhone 上的牌桌只佔中間一小塊，左右各 25% 黑邊」→ 為什麼 → 現在如何
-- 修復講**症狀**（「一碰畫面就崩潰」），不講 commit 標題（「移除隱式動畫」）
-- **已知限制要寫**。未簽名 IPA、沒有實機驗證的東西、預設關閉的功能——
-  這些寫出來比事後收 issue 便宜
-- 完整 changelog 給連結就好，不要展開
-
-範本見 `.claude/skills/release-notes/SKILL.md` 的模板。
-
-## 發布前決策 gate（腳本不做，要先想清楚）
-
-### 1. 版本號（semver）
-
-`git describe --tags` 看最新。**不能重用已存在的 tag**（腳本會擋）。
-PATCH＝bug 修復（2.7.0→2.7.1）｜MINOR＝新功能／大重構但對外相容（2.6.0→2.7.0）｜MAJOR＝不相容。
-
-### 2. ⚠️ MortalSwift 依賴要不要一起發（最容易漏，漏了 release 會靜默缺料）
-
-**Naki 用 `XCRemoteSwiftPackageReference` 綁 MortalSwift（remote git tag）。**
-MortalSwift 有本地未 push 的 commit／tag 時，Naki 的 Release build 會用 **remote 舊版**——
-AI 修正（紅五 decode、振聽…）**不在 binary 裡，而且不報錯**。上次就是這個坑。
-
-要包含 MortalSwift 修正，發 Naki **之前**先做：
-
-```bash
-cd ../MortalSwift
-git ls-remote --tags origin                  # remote 有沒有那個 tag
-git push origin <branch>:master              # 確認是 ff、8 commit 沒動 .github（別洗掉 CI）
-git push origin v<x.y.z>
-cd ../Naki
-# re-pin：改 minimumVersion（只改 MortalSwift 那段，別動 MCPKit）→ 重解 → 提交 Package.resolved
-xcodebuild -resolvePackageDependencies -project Naki.xcodeproj -scheme Naki
-# 確認 Package.resolved 的 mortalswift 指到新版；它是 tracked（已從 .gitignore 移出）
-```
-
-腳本 preflight 會印目前 pin 的 revision 提醒你。不確定就先做完這步再跑 release.sh。
-
-### 3. push 目標
-
-`git remote -v` 確認 `origin = git@github.com:Sunalamye/Naki.git`。`gh auth status` 要是 Sunalamye。
-NEVER force push、NEVER 推別人的 main。
-
-## 上次踩到的坑（都已修進 release.sh）
-
-| 坑 | 症狀 | 修法 |
-|----|------|------|
-| 舊 sed pattern 對不上檔案 | 版本**靜默沒改**（badge 是小寫 `version-`、CLAUDE.md 是 `\| App version \|`） | pattern 對齊實際檔；`MARKETING_VERSION` 有 12 處 |
-| MortalSwift 依賴沒處理 | release binary 缺 AI 修正、無報錯 | 見決策 gate 2；preflight 印 pin |
-| DMG 沒有 /Applications | 拖不進去 | `ln -s /Applications` 進 DMG 來源 |
-| 版本撞已存在 tag | tag 失敗到一半 | preflight `git rev-parse v$VERSION` 先擋 |
-| `read -p` 互動 | agent 跑不動 | `--yes` |
-| 最終 URL 寫錯帳號 | 貼錯連結 | `$REPO=Sunalamye/Naki` |
-| Package.resolved 沒 commit | clean clone 拿舊 revision | 腳本 `git add` 有含它 |
-| 舊 instance 佔 8765 | 新 build 退到 8766 | 重啟前 `pkill -x Naki` |
-| `set -u` 下 `$VAR` 緊接中文 | echo 到 CJK 前的變數（`$APP_PATH（版本…`）被誤判成 unbound variable，腳本中途死掉（2.7.2 因此改手動發布） | 變數後面接非 ASCII 一律 `${VAR}` 界定邊界；改腳本後 `grep -nP '\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]'` 掃殘留 |
-
-## Troubleshooting
-
-- Build fails → `xcodebuild -project Naki.xcodeproj -list`
-- gh not authorized → `gh auth login`（Sunalamye 帳號）
-- Tag exists → 換版本號。**已 push 的 tag 預設不刪**，除非下面那個判準成立
-- release binary 少 AI 修正 → 漏了決策 gate 2；push MortalSwift + re-pin 再重發
-
----
-
-**Release Manager v2.0** — 硬化版，MortalSwift-dependency-first + 上次踩坑固化
-
-## LookInsideServer 閃退（2026-08-05 記錄，2026-08-09 已不復現）
-
-當時的症狀：LookInsideServer.framework 被連進 target，Release 的 ad-hoc 簽名（`-`）
-與該 framework 的 Team ID 不符 → **Release 版啟動即 SIGABRT**（dyld 拒載），
-而 Debug 正常，所以 build/test 全綠也看不出來。
-
-**2026-08-09 複驗：不再復現。** 兩項證據——`grep LookInside Naki.xcodeproj/project.pbxproj`
-零命中（framework 已不在 target 裡）；Release build 實際啟動後進程存活、自己綁住 8765、
-`/status` 回 `running` 且 `logFile` 指向 host（不是 CoreSimulator）。
-
-那次複驗踩到一個假陽性值得記著：**simulator 裡跑著的 Naki-M 會先佔住 8765**，
-於是 `curl /status` 回的是 simulator 那個 app 的狀態，看起來像 macOS 版活得好好的。
-分辨方法是看回應裡的 `logFile`／`eventLog` 路徑有沒有 `CoreSimulator`。
-smoke test 前先 `xcrun simctl shutdown booted` + `pkill -x Naki`，並用
-`lsof -nP -iTCP:8765 -sTCP:LISTEN` 確認沒人佔。
-
-「build 成功」不代表「啟動成功」這句仍然成立，只是這個特定成因已經消失。
+- 本機建置或驗證失敗時，不清空現有 build、dist，不還原他人的工作樹。先確認失敗步驟、日誌和私有輸出目錄。新一輪使用新目錄。
+- 推送後失敗時，先查看遠端 main、標籤解參照、GitHub 草稿和資產。只有同一提交、相同文字、相同資產才可重試發布步驟。部分上傳先確認草稿，再補齊缺檔並驗證摘要。
+- 已公開的標籤與二進位檔不改寫。需要更正程式時，使用新版本重新驗收。只有說明文字錯誤時，依授權範圍使用發行說明流程修正。
+- App 啟動問題要另查 Release 版本和實際依賴。曾有僅在 Release 發生的問題。能編譯和封裝無法代替實機啟動紀錄。
