@@ -146,9 +146,9 @@ class MajsoulBridge {
         let is3P: Bool
     }
     private var activeGame: GameIdentity? {
-        didSet { if oldValue != activeGame { activeLength = nil } }
+        didSet { if oldValue != activeGame { activeRules = nil } }
     }
-    private var activeLength: MatchLength?
+    private var activeRules: AuthGameRules?
 
     /// 本局的 start_kyoku 被 blocking fault 擋下。
     ///
@@ -433,13 +433,21 @@ class MajsoulBridge {
                     let rules = AuthGameRules(mode: msgData["gameMode"] as? Int,
                                               modeID: msgData["rankedModeID"] as? Int)
                     let resumed = opening[MJAIEventKey.resumesGame] as? Bool == true
-                    let reported = rules.length(is3P: is3P)
-                    let missing = rules.mode == nil && rules.modeID == nil && msgData["invalidGameRules"] == nil
-                    if !resumed || !missing { activeLength = reported }
-                    if let activeLength {
-                        opening[MJAIEventKey.matchLength] = activeLength.rawValue
-                    } else if resumed && !missing {
-                        opening[MJAIEventKey.invalidLength] = true
+                    // A blank UUID cannot establish continuity, even between two anonymous tables.
+                    if !resumed { activeRules = nil }
+                    if msgData["invalidGameRules"] != nil || rules.conflicts(is3P: is3P) {
+                        activeRules = nil
+                        if resumed { opening[MJAIEventKey.invalidLength] = true }
+                    } else {
+                        if !rules.isMissing {
+                            if let prior = activeRules, prior != rules, rules.length(is3P: is3P) == nil {
+                                opening[MJAIEventKey.invalidLength] = true
+                            }
+                            activeRules = rules
+                        }
+                        if let length = activeRules?.length(is3P: is3P) {
+                            opening[MJAIEventKey.matchLength] = length.rawValue
+                        }
                     }
                     // 和排隊請求同在解析端依序處理。若等 FIFO 消費時才回填，可能寫入下一筆排隊。
                     if opening[MJAIEventKey.resumesGame] as? Bool == true {

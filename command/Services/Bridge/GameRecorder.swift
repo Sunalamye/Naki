@@ -123,7 +123,7 @@ final class GameRecorder {
     }
 
     /// 一筆壞資料就拒絕整份檔案，不能靜默跳過事件再用錯誤的手牌分析。
-    static func decode(_ data: Data) throws -> [[String: Any]] {
+    nonisolated static func decode(_ data: Data) throws -> [[String: Any]] {
         var lines = data.split(separator: 10, omittingEmptySubsequences: false)
         if lines.last?.isEmpty == true { lines.removeLast() }
         return try lines.map { line in

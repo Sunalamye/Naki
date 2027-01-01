@@ -20,17 +20,27 @@ nonisolated enum MatchLength: String, Codable, CaseIterable, Sendable {
 /// ResAuthGame.game_config → GameConfig.mode.mode or GameConfig.meta.mode_id.
 /// These are two distinct namespaces. A ranked id of 2 denotes four-player East,
 /// whereas a direct GameMode of 2 denotes four-player South.
-nonisolated struct AuthGameRules {
+nonisolated struct AuthGameRules: Equatable {
     let mode: Int?
     let modeID: Int?
 
-    func length(is3P: Bool) -> MatchLength? {
-        let ranked = modeID.flatMap(MatchModeTable.entry(id:))
-        if let ranked, ranked.is3P != is3P { return nil }
-        if let mode {
-            guard ranked == nil || ranked?.mode == mode else { return nil }
-            return MatchLength(mode: mode, is3P: is3P)
+    var isMissing: Bool { mode == nil && modeID == nil }
+
+    // Unsupported room modes are valid metadata. A known table mismatch or
+    // two conflicting server fields must revoke any previous answer instead.
+    func conflicts(is3P: Bool) -> Bool {
+        if let ranked = modeID.flatMap(MatchModeTable.entry(id:)) {
+            if ranked.is3P != is3P { return true }
+            if let mode, ranked.mode != mode { return true }
         }
+        if let mode { return MatchLength(mode: mode, is3P: !is3P) != nil }
+        return false
+    }
+
+    func length(is3P: Bool) -> MatchLength? {
+        guard !conflicts(is3P: is3P) else { return nil }
+        if let mode { return MatchLength(mode: mode, is3P: is3P) }
+        let ranked = modeID.flatMap(MatchModeTable.entry(id:))
         return ranked.flatMap { MatchLength(mode: $0.mode, is3P: is3P) }
     }
 
