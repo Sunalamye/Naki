@@ -95,6 +95,7 @@ struct LocalModelSettingsBox: View {
 @Observable
 final class LocalModelSelection {
     private(set) var verifying: String?
+    var isVerifying: Bool { verifying != nil }
     private(set) var failed = false
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -131,11 +132,18 @@ final class LocalModelSelection {
                     guard !Task.isCancelled, self != nil,
                           previous == settings.localModels.modelID(is3P: is3P) else { return }
                     settings.localModels.use(verified)
+                } catch MiaiError.unreadablePreferences {
+                    // MiaiPreferenceNotice owns the repair action and backup location.
+                    return
                 } catch {
                     if !Task.isCancelled { self?.failed = true }
                 }
             }
         }
+    }
+
+    func showsProgress(inspecting: Bool) -> Bool {
+        inspecting || isVerifying
     }
 
     func waitUntilIdle() async { await task?.value }
@@ -167,17 +175,13 @@ private struct LocalModelPicker: View {
                     }
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
-                .disabled(selection.verifying != nil)
+                .disabled(selection.isVerifying)
                 .accessibilityIdentifier("miai-hardware")
             }
             Text("運算裝置適用於 Miai。變更模型或裝置後，從下一局或下一次複盤生效。")
                 .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true)
-            if let problem = library.problem {
-                Text(verbatim: problem).foregroundStyle(PanelLayout.danger).font(.caption)
-            }
-            if let preserved = library.preserved {
-                Text("原設定已保留於 \(preserved.path)").textSelection(.enabled).font(.caption)
-            }
+            MiaiPreferenceNotice(library: library)
+                .font(.caption).disabled(selection.isVerifying)
             if selection.failed {
                 Text("無法載入模型，已保留原本的選擇。請到模型管理檢查。")
                     .font(.caption).foregroundStyle(PanelLayout.danger)
@@ -186,10 +190,10 @@ private struct LocalModelPicker: View {
                 Button { managing = true } label: {
                     Label("模型管理", systemImage: "square.and.arrow.down")
                 }
-                .disabled(selection.verifying != nil)
+                .disabled(selection.isVerifying)
                 .accessibilityIdentifier("manage-local-models")
                 Spacer()
-                if library.inspecting || selection.verifying != nil {
+                if selection.showsProgress(inspecting: library.inspecting) {
                     ProgressView().controlSize(.small)
                 }
                 Text("已下載 \(library.installedCount) 個")
@@ -246,7 +250,7 @@ private struct LocalModelPicker: View {
                 Text("管理與下載模型…").tag(ModelMenuItem.manage)
             }
             .labelsHidden().pickerStyle(.menu).fixedSize(horizontal: false, vertical: true)
-            .disabled(selection.verifying != nil)
+            .disabled(selection.isVerifying)
             .accessibilityIdentifier(is3P ? "active-model-3p" : "active-model-4p")
         }
     }
@@ -301,7 +305,7 @@ final class LocalReview {
                 guard events.first?["type"] as? String == "start_game",
                       events.last?["type"] as? String == "end_game" else { throw NativeBotError.invalidEvent }
                 guard let self, self.epoch == token, let opening = events.first else { return }
-                let length = try ReplaySupport.rule(opening[MJAIEventKey.matchLength])
+                let length = try ReplaySupport.recordedRule(in: events)
                 let three = (opening["is3P"] as? Bool) ?? ((opening["names"] as? [String])?.count == 3)
                 let input = Input(events: events, source: url.lastPathComponent, models: models, viewer: viewer)
                 if length == nil, models?.current().modelID(is3P: three) != nil {
@@ -393,7 +397,17 @@ final class LocalReview {
         }
         let players = (start["is3P"] as? Bool).map { $0 ? 3 : 4 } ?? (start["names"] as? [String])?.count
         guard let players else { throw NativeBotError.invalidEvent }
-        try MiaiReplay.validate(data, players: players, viewer: viewer)
+        do {
+            try MiaiReplay.validate(data, players: players, viewer: viewer)
+        } catch ReplayError.unsupportedSnapshot {
+            let rows = try GameRecorder.decode(data)
+            // A supplied viewer is also checked against the recorded seat by
+            // validateForHost. Only infer a seat when the caller did not supply one.
+            guard let seat = viewer ?? RoundSnapshot.integer(start["id"]) else {
+                throw NativeBotError.invalidEvent
+            }
+            try ReplaySnapshot.validate(rows, players: players, seat: seat, data: data)
+        }
         return data
     }
 }
@@ -450,8 +464,10 @@ private struct LocalReviewPanel: View {
                                     Text(verbatim: title)
                                 } else { Text(step.status.modelDisplayKey) }
                             }.font(.caption).foregroundStyle(.secondary)
-                            if case .unavailable = step.status.localAnalysis {
+                            switch step.status.localAnalysis {
+                            case .unavailable, .snapshot:
                                 Text("本局改用內建模型").font(.caption).foregroundStyle(PanelLayout.warning)
+                            default: EmptyView()
                             }
                             ForEach(step.rows.prefix(3)) { row in
                                 HStack {

@@ -43,15 +43,23 @@ nonisolated struct RoundSnapshot: Sendable {
     let rivers: [[String]]
     let riichi: [Int]
 
+    // NSNumber bridges JSON true/false to 1/0. Never accept either as a seat or tile count.
+    static func integer(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return value as? Int
+    }
+
     init?(_ raw: [String: Any], players: Int) {
         guard players == 3 || players == 4,
-              let turn = raw["indexPlayer"] as? Int, (0..<players).contains(turn),
+              let turn = Self.integer(raw["indexPlayer"]), (0..<players).contains(turn),
               let rivers = raw["rivers"] as? [[String]], rivers.count == players,
               rivers.allSatisfy({ $0.count <= 70 && $0.allSatisfy { LiqiTile.majsoul(fromMJAI: $0) != nil } }),
-              let riichi = raw["riichiSeats"] as? [Int], Set(riichi).count == riichi.count,
+              let seats = raw["riichiSeats"] as? [Any], seats.allSatisfy({ Self.integer($0) != nil }),
+              let riichi = seats as? [Int], Set(riichi).count == riichi.count,
               riichi.allSatisfy({ rivers.indices.contains($0) && !rivers[$0].isEmpty }),
-              let furiten = raw["zhenting"] as? Bool else { return nil }
-        let left = raw["leftTileCount"] as? Int
+              let flag = raw["zhenting"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+        let furiten = flag.boolValue
+        let left = Self.integer(raw["leftTileCount"])
         if raw["leftTileCount"] != nil {
             guard let left, (0...(players == 3 ? 55 : 70)).contains(left) else { return nil }
         }
@@ -1074,7 +1082,7 @@ class MajsoulBridge {
     }
 
     /// 即時與快照共用牌形及來源驗證，先完整驗過再寫入碰牌記錄。
-    private struct ValidatedMeld {
+    nonisolated struct ValidatedMeld {
         let actor: Int
         let type: String
         let tiles: [String]

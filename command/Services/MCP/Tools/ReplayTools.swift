@@ -7,6 +7,7 @@
 
 import Foundation
 import MiaiCoreML
+import MiaiReplay
 import MCPKit
 
 // MARK: - 列出錄影
@@ -63,7 +64,7 @@ struct ReplayGameTool: MCPTool {
         properties: [
             "file": .string("錄影檔名或完整路徑（用 replay_list 取得）"),
             "session": .string("錄影所在的 session 目錄（預設當次）"),
-            "length": .string("只有舊牌譜缺少賽制時才指定 east 或 south"),
+            "length": .string("牌譜缺少賽制或只記錄了臨時選擇時，可指定 east 或 south"),
             "viewer": .integer("舊牌譜缺少 id 時指定觀看座位，從 0 起算"),
             "limit": .integer("最多回傳幾步決策（預設 40）")
         ],
@@ -136,7 +137,7 @@ enum ReplaySupport {
     ///
     /// **不重用正在對局的 controller**：replay 會把狀態機從頭走一遍，
     /// 混進 live 對局會直接毀掉當前那局。
-    static func seat(_ value: Any?, fromRecording: Bool = false) throws -> Int? {
+    nonisolated static func seat(_ value: Any?, fromRecording: Bool = false) throws -> Int? {
         guard let value else { return nil }
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
               let id = value as? Int, fromRecording || (0...3).contains(id) else {
@@ -161,6 +162,23 @@ enum ReplaySupport {
         return length
     }
 
+    /// A provisional answer only applied to the original live game. Validate
+    /// its shape before discarding it, including in the MCP path.
+    static func recordedRule(in events: [[String: Any]]) throws -> MatchLength? {
+        let key = MJAIEventKey.temporaryLength
+        guard let start = events.first, !events.dropFirst().contains(where: {
+            $0[key] != nil || $0[MJAIEventKey.matchLength] != nil
+        }) else {
+            throw MCPToolError.invalidParameter("file", expected: "賽制只能寫在 start_game")
+        }
+        let length = try rule(start[MJAIEventKey.matchLength])
+        guard let flag = start[key] else { return length }
+        guard length != nil, let number = flag as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            throw MCPToolError.invalidParameter("file", expected: "臨時賽制須有賽制和布林標記")
+        }
+        return number.boolValue ? nil : length
+    }
+
     @MainActor
     static func run(events: [[String: Any]], limit: Int, source: String,
                     models: LocalModelConfiguration? = nil, viewer: Int? = nil, length: MatchLength? = nil,
@@ -179,13 +197,14 @@ enum ReplaySupport {
         }
         let is3P = (startGame["is3P"] as? Bool) ?? ((startGame["names"] as? [String])?.count == 3)
 
-        let recorded = try rule(startGame[MJAIEventKey.matchLength])
+        try ReplaySnapshot.validate(events, players: is3P ? 3 : 4, seat: playerId)
+        let recorded = try recordedRule(in: events)
         guard recorded == nil || length == nil || length == recorded else {
             throw MCPToolError.invalidParameter("length", expected: "不可覆寫牌譜已知的賽制")
         }
         let resolved = recorded ?? length
         if resolved == nil, models?.current().modelID(is3P: is3P) != nil {
-            throw MCPToolError.invalidParameter("length", expected: "舊牌譜缺少賽制，請指定 east 或 south")
+            throw MCPToolError.invalidParameter("length", expected: "牌譜未確認賽制，請指定 east 或 south")
         }
 
         // 錄影沒有 oplist：全新空 store，不讀 live 牌局的授權
@@ -208,7 +227,10 @@ enum ReplaySupport {
             try Task.checkCancellation()
             do {
                 var offline = offlineEvent(event, playerId: playerId)
-                if index == 0 { offline[MJAIEventKey.matchLength] = resolved?.rawValue }
+                if index == 0 {
+                    offline[MJAIEventKey.temporaryLength] = nil
+                    offline[MJAIEventKey.matchLength] = resolved?.rawValue
+                }
                 let response = try await controller.react(event: offline)
                 try Task.checkCancellation()
                 if MahjongDecisionPoint.isDecision(offline, seat: playerId), !controller.lastRecommendations.isEmpty {
@@ -257,5 +279,117 @@ enum ReplaySupport {
         if let resolved { result["length"] = resolved.rawValue }
         if is3P { result["sanmaAuthorization"] = "unavailable_no_oplist_in_recording" }
         return result
+    }
+}
+/// Only the bridge knows how a restoration prefix was built. The SDK checks the
+/// full timeline after we have accounted for the private part of each prefix.
+nonisolated enum ReplaySnapshot {
+    private typealias Event = [String: Any]
+
+    private static func marked(_ event: Event) -> Bool {
+        event[MJAIEventKey.fromSnapshot] != nil || event[MJAIEventKey.snapshotState] != nil ||
+            event[MJAIEventKey.snapshotConsumed] != nil
+    }
+
+    static func validate(_ events: [[String: Any]], players: Int, seat: Int, data: Data? = nil) throws {
+        guard events.contains(where: marked) else { return }
+        guard (3...4).contains(players), (0..<players).contains(seat) else { throw NativeBotError.invalidEvent }
+        var lines = Set<Int>()
+        var start: Int?
+        for (index, event) in events.enumerated() {
+            if marked(event) {
+                if start == nil { start = index }
+                lines.insert(index + 1)
+            } else if let first = start {
+                try validatePrefix(events[first..<index], players: players, seat: seat)
+                start = nil
+            }
+        }
+        // No marked event can end a completed hand or the recording.
+        guard start == nil else { throw NativeBotError.invalidEvent }
+        var recording = data ?? Data()
+        if data == nil {
+            for event in events {
+                try Task.checkCancellation()
+                recording.append(try JSONSerialization.data(withJSONObject: event))
+                recording.append(10)
+            }
+        }
+        try MiaiReplay.validateForHost(recording, players: players, viewer: seat, restoredLines: lines)
+    }
+
+    private static func validatePrefix(_ prefix: ArraySlice<Event>, players: Int, seat: Int) throws {
+        guard let opening = prefix.first,
+              let state = try RoundSnapshot.read(opening, players: players),
+              let hands = opening["tehais"] as? [[String]], hands.indices.contains(seat),
+              let dora = opening["dora_marker"] as? String else { throw NativeBotError.invalidEvent }
+
+        var melds = [MajsoulBridge.ValidatedMeld]()
+        var doras = [dora]
+        var draw: String?
+        for event in prefix.dropFirst() {
+            guard draw == nil, let type = event["type"] as? String else { throw NativeBotError.invalidEvent }
+            switch type {
+            case "dora":
+                guard let tile = event["dora_marker"] as? String, doras.count < 5 else { throw NativeBotError.invalidEvent }
+                doras.append(tile)
+            case "tsumo":
+                guard RoundSnapshot.integer(event["actor"]) == seat,
+                      let tile = event["pai"] as? String else { throw NativeBotError.invalidEvent }
+                draw = tile
+            default:
+                guard doras.count == 1, let meld = meld(event, type: type, players: players) else {
+                    throw NativeBotError.invalidEvent
+                }
+                melds.append(meld)
+            }
+        }
+
+        let own = melds.filter { $0.actor == seat }
+        let standing = 13 - 3 * own.count
+        let afterCall = state.turn == seat && draw == nil && own.contains { $0.type == "chi" || $0.type == "pon" }
+        guard Dictionary(grouping: melds, by: \.actor).values.allSatisfy({ $0.count <= 4 }),
+              hands[seat].count == standing || (afterCall && hands[seat].count == standing + 1) else {
+            throw NativeBotError.invalidEvent
+        }
+        let restored = opening[MJAIEventKey.snapshotConsumed]
+        if !melds.isEmpty || restored != nil {
+            guard let consumed = restored as? [String], consumed == own.flatMap(\.consumed) else {
+                throw NativeBotError.invalidEvent
+            }
+        }
+        // Some snapshots keep a called discard in its original river. Deduct
+        // at most one exact match from the named target for each open meld.
+        var rivers = state.rivers
+        for meld in melds {
+            if let target = meld.target, let called = meld.called,
+               let index = rivers[target].firstIndex(of: meld.tiles[called]) {
+                rivers[target].remove(at: index)
+            }
+        }
+        var known = hands[seat] + melds.flatMap(\.tiles)
+        known += rivers.flatMap { $0 }
+        known += doras
+        if let draw { known.append(draw) }
+        let counts = Dictionary(grouping: known) { $0.replacingOccurrences(of: "r", with: "") }
+        guard known.allSatisfy({ LiqiTile.majsoul(fromMJAI: $0) != nil }),
+              counts.values.allSatisfy({ $0.count <= 4 }) else { throw NativeBotError.invalidEvent }
+    }
+
+    private static func meld(_ event: Event, type: String, players: Int) -> MajsoulBridge.ValidatedMeld? {
+        guard let actor = RoundSnapshot.integer(event["actor"]),
+              let kind = ["chi":0, "pon":1, "daiminkan":2, "ankan":3][type],
+              let consumed = event["consumed"] as? [String] else { return nil }
+        var tiles = consumed
+        var froms = Array(repeating: actor, count: tiles.count)
+        if type == "ankan" {
+            guard event["pai"] == nil, event["target"] == nil else { return nil }
+        } else {
+            guard let tile = event["pai"] as? String, let target = RoundSnapshot.integer(event["target"]) else { return nil }
+            tiles.append(tile)
+            froms.append(target)
+        }
+        let raw = tiles.compactMap { LiqiTile.majsoul(fromMJAI: $0) }
+        return MajsoulBridge.ValidatedMeld(["seat": actor, "type": kind, "tiles": raw, "froms": froms], players: players)
     }
 }
