@@ -196,6 +196,59 @@ class IsolationTests(unittest.TestCase):
                     isolation.no_test_key("org.naki.cloud-inference")
                 run.assert_not_called()
 
+    def test_two_registered_hosts_can_finish_in_launch_order(self):
+        from contextlib import ExitStack
+        with TemporaryDirectory() as temp, ExitStack() as guards:
+            root = Path(temp).resolve()
+            prefs = root/"Preferences"
+            prefs.mkdir()
+            historic = prefs/("naki.tests.host."+str(uuid4()).upper()+".plist")
+            historic.write_bytes(b"preserve me")
+            initial = isolation.snapshot(prefs)
+            group = isolation.ConcurrentDomains(initial)
+            guards.enter_context(patch.object(isolation,"profile",return_value=prefs))
+            guards.enter_context(patch.object(isolation.time,"sleep"))
+            guards.enter_context(patch.object(isolation,"no_test_key"))
+            guards.enter_context(patch.object(isolation,"lock_path",return_value=root/"lock"))
+            blocks = []
+            with isolation.batch(root), ExitStack() as cleanups:
+                for name in ("first","second"):
+                    folder = root/name
+                    (folder/host.SCHEME).parent.mkdir(parents=True)
+                    config = folder/"host.xcconfig"
+                    config.write_text("PRODUCT_BUNDLE_IDENTIFIER = org.naki.miai.qa.t"+uuid4().hex+
+                                      ".$(TARGET_NAME:rfc1034identifier)\n")
+                    setup = dict(config=config, home=folder, fixture=folder/"models",
+                                 scheme="<TestAction></TestAction>", cohort=group)
+                    log = folder/"run.log"
+                    params = host.isolated_scheme(folder,setup,log)
+                    stack = cleanups.enter_context(ExitStack())
+                    stack.enter_context(isolation.host_run(setup,params,log))
+                    target = prefs/("naki.tests.host."+params["NAKI_TEST_RUN_ID"].upper()+".plist")
+                    target.write_bytes(name.encode())
+                    blocks.append((stack,target))
+                # First host removes only its own plist after the other host has started.
+                blocks[0][0].close()
+                self.assertFalse(blocks[0][1].exists())
+                self.assertEqual(blocks[1][1].read_bytes(),b"second")
+                blocks[1][0].close()
+            self.assertEqual(isolation.snapshot(prefs),initial)
+            self.assertEqual(historic.read_bytes(),b"preserve me")
+            self.assertFalse((root/"lock").exists())
+
+    def test_shared_host_cannot_claim_unregistered_or_existing_files(self):
+        name = "naki.tests.ui."+str(uuid4()).upper()
+        other = "naki.tests.host."+str(uuid4()).upper()
+        original = {name+".plist":1}
+        group = isolation.ConcurrentDomains(original)
+        for current,files in (({}, {other}),({name+".plist":2},{other}),
+                              (original,{name}),({**original,other+".plist":2},{other})):
+            with self.assertRaises(ValueError):
+                group.reserve(current,"one",files)
+        self.assertEqual(group.reserve(original,"one",{other}), original)
+        with self.assertRaises(ValueError):
+            group.reserve(original,"two",{other})
+
     def test_settlement_and_individual_receipts_on_real_host_context_exit(self):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()

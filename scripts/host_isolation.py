@@ -1,5 +1,6 @@
 """Track only test-owned preference domains. Preserve test plists outside the user profile."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from threading import Lock
 from hashlib import sha256
 import json
 import os
@@ -179,11 +180,31 @@ def settle(out):
                 signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
 
 
+class ConcurrentDomains:
+    """Only the two-host benchmark registers domains with a shared starting snapshot."""
+    def __init__(self, before):
+        self.lock = Lock()
+        self.original = dict(before)
+        self.owners = {}
+
+    def reserve(self, current, owner, domains):
+        require(all(current.get(k) == v for k, v in self.original.items()), "Initial preferences changed")
+        for name in domains:
+            require(owned(name) and name not in LEGACY and name+".plist" not in self.original
+                    and self.owners.get(name,owner) == owner, "Unexpected or shared test domain")
+        for path in current.keys()-self.original.keys():
+            name = path.removesuffix(".plist")
+            require(name in self.owners and self.owners[name] != owner, "Unexpected preference outside peer")
+        self.owners.update(dict.fromkeys(domains, owner))
+        return dict(self.original)
+
+
 @contextmanager
 def host_run(setup, params, log):
     """Refuse pre-existing domains before Xcode, including after signals and failures."""
     prefs = profile()
-    before = snapshot(prefs)
+    cohort = setup.get("cohort")
+    mutex = cohort.lock if cohort is not None else nullcontext()
     token = str(UUID(params["NAKI_TEST_RUN_ID"])).upper()
     service = params["NAKI_UI_TEST_KEYCHAIN_SERVICE"]
     config = setup["config"].read_text()
@@ -191,7 +212,11 @@ def host_run(setup, params, log):
     require(bundle is not None, "Missing private app identifier")
     domains = {"naki.tests.host."+token, "naki.tests.ui."+token}
     domains.update(bundle[1]+suffix for suffix in (".Naki", ".NakiTests", ".NakiUITests", ".NakiUITests.xctrunner"))
-    require(not any(name+".plist" in before for name in domains | LEGACY), "Reserved test domain already exists")
+    with mutex:
+        before = snapshot(prefs)
+        require(not any(name+".plist" in before for name in domains | LEGACY), "Reserved test domain already exists")
+        if cohort is not None:
+            before = cohort.reserve(before, setup["config"], domains)
     journal = setup["home"]/("domains-"+token)
     journal.mkdir(mode=0o700)
     no_test_key(service)
@@ -200,11 +225,17 @@ def host_run(setup, params, log):
     finally:
         # cfprefsd may still be completing a test process's last writes.
         time.sleep(0.3)
-        domains.update(f.name for f in journal.iterdir())
-        if _active is not None:
-            _active.update(domains)
-        names = preserve(prefs, before, domains, log.with_suffix(".preferences"))
-        require(not any((prefs/name).exists() for name in names), "Test preferences reappeared")
-        no_test_key(service)
+        try:
+            with mutex:
+                extra = {f.name for f in journal.iterdir()}
+                if cohort is not None:
+                    require(extra <= domains, "The parallel probes must use only their private defaults")
+                domains.update(extra)
+                if _active is not None:
+                    _active.update(domains)
+                names = preserve(prefs, before, domains, log.with_suffix(".preferences"))
+                require(not any((prefs/name).exists() for name in names), "Test preferences reappeared")
+        finally:
+            no_test_key(service)
         with receipt_path(log, ".clean.json").open("x") as audit:
             json.dump(dict(testKeyAbsent=True, tracked=sorted(domains), archived=names), audit, indent=2)
