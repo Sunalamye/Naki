@@ -1262,7 +1262,7 @@
 			repositoryURL = "https://github.com/Sunalamye/MiaiCoreML";
 			requirement = {
 				kind = exactVersion;
-				version = 0.2.0;
+				version = 0.2.1;
 			};
 		};
 		EC3077AE2EDC6A1600216E0C /* XCRemoteSwiftPackageReference "MortalSwift" */ = {
