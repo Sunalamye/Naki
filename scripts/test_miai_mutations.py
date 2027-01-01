@@ -28,6 +28,23 @@ class MutationEvidenceTests(unittest.TestCase):
                       "Test Suite 'Selected tests' failed at 12:00:00.", trailer, "** TEST FAILED **"])
         return classify_tests({"code": code}, "\n".join(lines), [selected or self.selector])["status"]
 
+    def test_only_individual_mutations_skip_verbose_xcode_failure_diagnostics(self):
+        from types import SimpleNamespace
+        change = SimpleNamespace(test="Countdown|Skip")
+        setup = dict(packages="packages")
+        with patch.object(host,"run_tests") as run:
+            host.check("root",setup,"log",change)
+            _,configured,_,tests = run.call_args.args
+            self.assertIs(configured.get("without_diagnostics"), True)
+            self.assertEqual(tests, ["Countdown", "Skip"])
+            self.assertNotIn("without_diagnostics",setup)
+            host.check("root",{**setup,"without_diagnostics":False},"probe",change)
+            self.assertIs(run.call_args.args[1]["without_diagnostics"],False)
+        # Normal baselines, regression and UI keep Xcode's default diagnostics.
+        for target in ("NakiTests","NakiUITests"):
+            cmd=host.host_command(setup,"build",target)
+            self.assertNotIn("-collect-test-diagnostics",cmd)
+
     def test_wait_and_missing_countdown_in_the_same_case(self):
         for reason in ("QA_TIMEOUT", "QA_TIMEOUT: 延遲未開始", "QA_TIMEOUT: waiting for a callback",
                        "Asynchronous wait failed",

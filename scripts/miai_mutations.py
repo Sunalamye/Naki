@@ -189,7 +189,10 @@ def classify_tests(run, text, tests):
 
 
 def check(folder, setup, log, mutation):
-    return run_tests(folder, setup, log, mutation.test.split("|"))
+    # Each mutation still runs xcodebuild test with its own full text log. Expected
+    # assertion failures need no sysdiagnose. Keep the normal baselines untouched.
+    options = {"without_diagnostics": True, **setup}
+    return run_tests(folder, options, log, mutation.test.split("|"))
 
 
 def baseline(folder, setup, output, probes):
