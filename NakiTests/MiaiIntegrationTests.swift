@@ -1977,6 +1977,12 @@ extension MiaiIntegrationTests {
         XCTAssertThrowsError(try validate([pon, tsumo, dora], hand))
         XCTAssertThrowsError(try validate([pon, tsumo, tsumo], hand))
         XCTAssertThrowsError(try validate([pon] + Array(repeating: dora, count: 5), hand))
+        // Distinct markers isolate the five-indicator limit from the four-copies check.
+        let extraIndicators: [Event] = ["2s", "3s", "4s", "6s", "7s"].map {
+            ["type":"dora", flag:true, "dora_marker":$0] as Event
+        }
+        XCTAssertNoThrow(try validate([pon] + extraIndicators.prefix(4), hand))
+        XCTAssertThrowsError(try validate([pon] + extraIndicators, hand))
         XCTAssertThrowsError(try validate([pon, ["type":"dora", flag:true, "dora_marker":"?"]], hand))
         XCTAssertThrowsError(try validate([pon, ["type":"tsumo", flag:true, "actor":1, "pai":"1s"]], hand))
         XCTAssertThrowsError(try validate([pon, ["type":"tsumo", flag:true, "actor":0, "pai":"?"]], hand))
