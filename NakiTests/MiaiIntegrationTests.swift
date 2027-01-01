@@ -235,7 +235,7 @@ final class MiaiIntegrationTests: XCTestCase {
         let pass: [String: Any] = ["type":"none"]
         let kita: [String: Any] = ["type":"kita","actor":0,"pai":"N"]
         let chi: [String: Any] = ["type":"chi","actor":0,"pai":"4s","consumed":["5sr","6s"]]
-        let response = try MiaiBot.reaction(decision([reach, cut, pass], legal: 3), last: draw, seat: 0, is3P: false)
+        let response = try XCTUnwrap(try? MiaiBot.reaction(decision([reach, cut, pass], legal: 3), last: draw, seat: 0, is3P: false), "Valid decision rejected")
         XCTAssertEqual(response.action?["type"] as? String, "reach")
         XCTAssertFalse(response.forced)
         XCTAssertEqual(response.source, "local-miai4p")
@@ -247,17 +247,17 @@ final class MiaiIntegrationTests: XCTestCase {
         XCTAssertEqual(response.recommendations[0].probability, 0.7, accuracy: 0.00001)
         XCTAssertEqual(response.recommendations[1].probability, 0.7, accuracy: 0.00001)
         XCTAssertEqual(response.recommendations[2].probability, 0.1, accuracy: 0.00001)
-        let extraction = try MiaiBot.reaction(decision([kita], legal: 1), last: draw, seat: 0, is3P: true)
+        let extraction = try XCTUnwrap(try? MiaiBot.reaction(decision([kita], legal: 1), last: draw, seat: 0, is3P: true), "Valid decision rejected")
         XCTAssertEqual(extraction.action?["type"] as? String, "nukidora")
         XCTAssertTrue(extraction.forced)
         XCTAssertEqual(extraction.source, "local-miai3p")
         XCTAssertEqual(extraction.recommendations.map(\.actionType), [.kita])
-        let called = try MiaiBot.reaction(decision([chi]), last: draw, seat: 0, is3P: false)
+        let called = try XCTUnwrap(try? MiaiBot.reaction(decision([chi]), last: draw, seat: 0, is3P: false), "Valid decision rejected")
         XCTAssertEqual(called.recommendations.first?.chiVariant, 0)
         XCTAssertEqual(called.recommendations.first?.consumed, ["5sr", "6s"])
         for kind in ["chi","pon"] {
             let last: [String: Any] = ["type":kind,"actor":0]
-            let post = try MiaiBot.reaction(decision([cut]), last: last, seat: 0, is3P: false)
+            let post = try XCTUnwrap(try? MiaiBot.reaction(decision([cut]), last: last, seat: 0, is3P: false), "Valid decision rejected")
             XCTAssertNil(post.action)
             XCTAssertEqual(post.recommendations.first?.tile?.mjaiString, "5pr")
         }
@@ -404,8 +404,15 @@ final class MiaiIntegrationTests: XCTestCase {
         // Reuse the exact same URL instance after an atomic save, even with stale URL metadata.
         XCTAssertEqual(try root.resourceValues(forKeys: [.fileSizeKey]).fileSize, 32 * 1024 * 1024 + 1)
         try valid.write(to: root, options: .atomic)
-        let reopened = try await LocalReview.read(root, viewer: nil)
-        XCTAssertEqual(reopened, valid)
+        XCTAssertEqual(try Data(contentsOf: root), valid)
+        do {
+            let reopened = try await LocalReview.read(root, viewer: nil)
+            XCTAssertEqual(reopened, valid)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && [
+            CocoaError.fileReadTooLarge.rawValue, CocoaError.fileReadCorruptFile.rawValue, 3840
+        ].contains(error.code) {
+            XCTFail("Valid atomic replacement was rejected by the reader (\(error.code))")
+        }
         panel.start(url: fixture(true), models: config)
         panel.cancel()
         XCTAssertFalse(panel.running)
@@ -439,6 +446,7 @@ final class MiaiIntegrationTests: XCTestCase {
 
     private final class Standby: MahjongBot {
         let identity = BotIdentity(name: "test", displayName: "Test", supports3P: true, isLocal: true)
+        var started: XCTestExpectation?
         var holdsNext = false
         var failNext = false
         var waiting: CheckedContinuation<Void, Never>?
@@ -451,7 +459,11 @@ final class MiaiIntegrationTests: XCTestCase {
             consumed.append(contentsOf: events.compactMap { $0["type"] as? String })
             if holdsNext {
                 holdsNext = false
-                await withCheckedContinuation { waiting = $0 }
+                await withCheckedContinuation {
+                    waiting = $0
+                    started?.fulfill()
+                    started = nil
+                }
             }
             if failNext {
                 failNext = false
@@ -467,6 +479,18 @@ final class MiaiIntegrationTests: XCTestCase {
         choices.value.use(try seed.resolve(.threePlayer))
         let config = LocalModelConfiguration(store: seed) { choices.value }
         let backup = Standby()
+        func waitForStandby(_ ready: XCTestExpectation) async throws {
+            let result = await XCTWaiter.fulfillment(of: [ready], timeout: 10)
+            guard result == .completed else {
+                backup.holdsNext = false
+                backup.started = nil
+                backup.waiting?.resume()
+                backup.waiting = nil
+                XCTFail("QA_TIMEOUT: standby suspended")
+                throw CancellationError()
+            }
+        }
+        defer { backup.waiting?.resume() }
         let bot = MiaiBot(bundled: backup, config: config, seat: 0, is3P: true)
         let start = opening(true)
         XCTAssertEqual(bot.identity, backup.identity)
@@ -474,9 +498,11 @@ final class MiaiIntegrationTests: XCTestCase {
         XCTAssertNil(empty)
         XCTAssertTrue(backup.consumed.isEmpty)
         for boundary in ["end_kyoku","end_game","start_game","reset","cancel","event"] {
+            let ready = XCTestExpectation(description: "Standby suspended")
+            backup.started = ready
             backup.holdsNext = true
             let first = Task { try await bot.react(events: start) }
-            for _ in 0..<1024 where backup.waiting == nil { await Task.yield() }
+            try await waitForStandby(ready)
             XCTAssertNotNil(backup.waiting)
             XCTAssertEqual(bot.state, .waitingForRound, "等待模型開啟時不可先顯示內建引擎")
             switch boundary {
@@ -520,9 +546,11 @@ final class MiaiIntegrationTests: XCTestCase {
         bot.reset()
         XCTAssertEqual(backup.resets, 2)
         // Cancellation must also work while using only the bundled standby.
+        let ready = XCTestExpectation(description: "Standby suspended")
+        backup.started = ready
         backup.holdsNext = true
         let cancelled = Task { try await bot.react(events: [draw]) }
-        for _ in 0..<1024 where backup.waiting == nil { await Task.yield() }
+        try await waitForStandby(ready)
         let pending = try XCTUnwrap(backup.waiting)
         backup.waiting = nil
         cancelled.cancel()
@@ -623,7 +651,12 @@ final class MiaiIntegrationTests: XCTestCase {
         controller.localModels = config
         try controller.createBot(playerId: 0, is3P: true)
         let start = opening(true)
-        for e in start { _ = try await controller.react(event: e) }
+        for e in start {
+            do { _ = try await controller.react(event: e) }
+            catch NativeBotError.invalidEvent {
+                return XCTFail("Controller rejected the correct viewer in a valid game opening")
+            }
+        }
         var offered = draw
         offered[MJAIEventKey.oplistSequence] = operations.record(
             seat: 0, operations: [LiqiOperation(type: .discard)], source: "test").sequence
@@ -719,7 +752,12 @@ final class MiaiIntegrationTests: XCTestCase {
         for three in [true, false] {
             var legacy = opening(three) + [draw, ["type":"end_kyoku"], ["type":"end_game"]]
             legacy[0].removeValue(forKey: "is3P")
-            let report = try await ReplaySupport.run(events: legacy, limit: 1, source: "legacy", models: config)
+            let report: Any
+            do {
+                report = try await ReplaySupport.run(events: legacy, limit: 1, source: "legacy", models: config)
+            } catch MCPToolError.invalidParameter {
+                return XCTFail("Valid legacy recording with \(three ? 3 : 4) names and a viewer rejected")
+            }
             let fields = try XCTUnwrap(report as? [String: Any])
             XCTAssertEqual(fields["is3P"] as? Bool, three)
             XCTAssertEqual(fields["playerId"] as? Int, 0)
@@ -790,13 +828,13 @@ extension MiaiIntegrationTests {
         ]
         XCTAssertEqual(Set(MatchModeTable.entries.map(\.id)), Set(groups.flatMap { $0.3 }))
         for (three, mode, length, ids) in groups {
-            let friend = try decode([direct(mode)])
+            let friend = try XCTUnwrap(try? decode([direct(mode)]), "Valid direct mode rejected")
             XCTAssertEqual(friend.mode, mode)
             XCTAssertNil(friend.modeID)
             XCTAssertEqual(friend.length(is3P: three), length)
             XCTAssertNil(friend.length(is3P: !three))
             for id in ids {
-                let rule = try decode([ranked(id)])
+                let rule = try XCTUnwrap(try? decode([ranked(id)]), "Valid ranked mode rejected")
                 XCTAssertNil(rule.mode)
                 XCTAssertEqual(rule.modeID, id)
                 XCTAssertEqual(rule.length(is3P: three), length)
@@ -805,6 +843,15 @@ extension MiaiIntegrationTests {
                 XCTAssertNil(try decode([direct(mode % 2 == 1 ? mode + 1 : mode - 1), ranked(id)]).length(is3P: three))
             }
         }
+        XCTAssertTrue(try decode([]).isMissing)
+        XCTAssertFalse(try decode([direct(0)]).isMissing)
+        XCTAssertFalse(try decode([ranked(1000)]).isMissing)
+        XCTAssertFalse(try decode([direct(1), ranked(2)]).isMissing)
+        XCTAssertFalse(try decode([direct(9)]).conflicts(is3P: false))
+        XCTAssertFalse(try decode([ranked(1000)]).conflicts(is3P: true))
+        XCTAssertTrue(try decode([direct(11)]).conflicts(is3P: false))
+        XCTAssertTrue(try decode([ranked(2)]).conflicts(is3P: true))
+        XCTAssertTrue(try decode([direct(1), ranked(3)]).conflicts(is3P: false))
         XCTAssertNil(try decode([]).length(is3P: false))
         XCTAssertNil(try decode([ranked(1000)]).length(is3P: false))
         XCTAssertNil(try decode([direct(0)]).length(is3P: false))
@@ -863,11 +910,19 @@ extension MiaiIntegrationTests {
         XCTAssertEqual(damaged[MJAIEventKey.invalidLength] as? Bool, true)
         XCTAssertNil(MatchLength.read(try opening("b")))
         XCTAssertEqual(MatchLength.read(try opening("b", mode: 1)), .east)
-        XCTAssertNil(MatchLength.read(try opening("b", three: true)))
+        let toSanma = try opening("b", three: true)
+        XCTAssertNil(toSanma[MJAIEventKey.resumesGame], "An unchanged UUID cannot override a table change")
+        XCTAssertNil(toSanma[MJAIEventKey.invalidLength])
+        XCTAssertNil(MatchLength.read(toSanma))
         XCTAssertEqual(MatchLength.read(try opening("b", mode: 12, three: true)), .south)
         let conflict = try opening("b", mode: 11, ranked: 18, three: true)
         XCTAssertEqual(conflict[MJAIEventKey.invalidLength] as? Bool, true)
         XCTAssertNil(MatchLength.read(conflict))
+        XCTAssertEqual(MatchLength.read(try opening("c", ranked: 21, three: true)), .east)
+        let toYonma = try opening("c")
+        XCTAssertNil(toYonma[MJAIEventKey.resumesGame])
+        XCTAssertNil(toYonma[MJAIEventKey.invalidLength])
+        XCTAssertNil(MatchLength.read(toYonma))
         XCTAssertEqual(MatchLength.read(try opening("c", ranked: 21, three: true)), .east)
         bridge.fullReset()
         login()
@@ -878,6 +933,33 @@ extension MiaiIntegrationTests {
         let blank = try opening(" \n ")
         XCTAssertNil(blank[MJAIEventKey.resumesGame])
         XCTAssertNil(MatchLength.read(blank))
+
+        for (key, mode, ranked, sanma) in [("event", nil, 777, false), ("one", 0, nil, false),
+                                          ("custom", 77, 782, true)] as [(String, Int?, Int?, Bool)] {
+            let first = try opening(key, mode: mode, ranked: ranked, three: sanma)
+            XCTAssertNil(first[MJAIEventKey.invalidLength])
+            XCTAssertNil(MatchLength.read(first))
+            bridge.reset()
+            let again = try opening(key, mode: mode, ranked: ranked, three: sanma)
+            XCTAssertEqual(again[MJAIEventKey.resumesGame] as? Bool, true)
+            XCTAssertNil(again[MJAIEventKey.invalidLength], key)
+            XCTAssertNil(MatchLength.read(again))
+            let changed = try opening(key, ranked: 999, three: sanma)
+            XCTAssertEqual(changed[MJAIEventKey.invalidLength] as? Bool, true)
+            let missing = try opening(key, three: sanma)
+            XCTAssertNil(missing[MJAIEventKey.invalidLength])
+            XCTAssertNil(try opening(key, ranked: 999, three: sanma)[MJAIEventKey.invalidLength])
+            let wrongTable = try opening(key, mode: sanma ? 2 : 11, three: sanma)
+            XCTAssertEqual(wrongTable[MJAIEventKey.invalidLength] as? Bool, true)
+            let badTable = try opening(key, ranked: sanma ? 3 : 17, three: sanma)
+            XCTAssertEqual(badTable[MJAIEventKey.invalidLength] as? Bool, true)
+            let corrupt = try opening(key, bad: true, three: sanma)
+            XCTAssertEqual(corrupt[MJAIEventKey.invalidLength] as? Bool, true)
+            let authoritative = try opening(key, mode: sanma ? 12 : 2, three: sanma)
+            XCTAssertEqual(MatchLength.read(authoritative), .south)
+            XCTAssertNil(authoritative[MJAIEventKey.invalidLength])
+            XCTAssertEqual(try opening(key, ranked: 999, three: sanma)[MJAIEventKey.invalidLength] as? Bool, true)
+        }
     }
 }
 extension MiaiIntegrationTests {
@@ -954,12 +1036,16 @@ extension MiaiIntegrationTests {
     @MainActor private final class OpeningResponses: BotResponseObserving {
         private(set) var count = 0
         private(set) var completed = XCTestExpectation(description: "Opening processed")
+        weak var forwarding: NakiRuntime?
+        var expected = 2
         nonisolated deinit {}
         func botDidRespond() {
             count += 1
-            if count == 2 { completed.fulfill() }
+            forwarding?.botDidRespond()
+            if count == expected { completed.fulfill() }
         }
         func botDidReset() {
+            forwarding?.botDidReset()
             count = 0
             completed = XCTestExpectation(description: "Opening processed")
         }
@@ -993,7 +1079,7 @@ extension MiaiIntegrationTests {
             // The intake barrier schedules a separate consumer. Each new bot
             // must finish both start_game and start_kyoku before we read it.
             let result = await XCTWaiter.fulfillment(of: [responses.completed], timeout: 20)
-            XCTAssertEqual(result, .completed, "Timed out waiting for bot responses", file: file, line: line)
+            XCTAssertEqual(result, .completed, "QA_TIMEOUT: bot responses", file: file, line: line)
             XCTAssertEqual(responses.count, 2, file: file, line: line)
         }
         var header = opening(false)[0]
@@ -1104,10 +1190,16 @@ extension MiaiIntegrationTests {
         XCTAssertNil(controller.verifying)
         choose(.installed(three.modelID), three: true)
         XCTAssertEqual(controller.verifying, three.modelID)
+        XCTAssertTrue(controller.isVerifying)
+        XCTAssertTrue(controller.showsProgress(inspecting: false))
+        XCTAssertTrue(controller.showsProgress(inspecting: true))
         XCTAssertNil(settings.localModels.sanma)
         await controller.waitUntilIdle()
         XCTAssertEqual(settings.localModels.sanma, three.modelID)
         XCTAssertNil(controller.verifying, "驗證成功後必須解除選單鎖定")
+        XCTAssertFalse(controller.isVerifying)
+        XCTAssertTrue(controller.showsProgress(inspecting: true))
+        XCTAssertFalse(controller.showsProgress(inspecting: false))
         XCTAssertFalse(controller.failed)
         choose(.installed(alt.modelID))
         controller.cancel()
@@ -1390,5 +1482,519 @@ extension MiaiIntegrationTests {
         XCTAssertFalse(defaults.persistentDomain(forName: suite)?.values.contains {
             ($0 as? String) == "test-only-value"
         } ?? true)
+    }
+}
+extension MiaiIntegrationTests {
+    func testLengthResyncReplacesTimerAndConsultsOnlyCurrentLiveOffer() async throws {
+        XCTAssertTrue(SettingsStore.isTestHost)
+        let operations = LiqiOperationStore.shared
+        operations.reset()
+        let runtime = NakiRuntime()
+        let host = runtime.coordinator
+        let responses = OpeningResponses()
+        responses.expected = 3
+        responses.forwarding = runtime
+        host.observer = responses
+        let game = runtime.store
+        var configReads = 0
+        host.bot.localModels = nil
+        // Reaching the cloud policy is observable without credentials or network traffic.
+        host.bot.cloudConfigProvider = { configReads += 1; return nil }
+        let sender = LiqiActionSender()
+        var sends = 0
+        sender.sendHandler = { _ in
+            sends += 1
+            operations.markCurrentHandled()
+            return .failure("test transport")
+        }
+        let engine = runtime.configureAutoPlayEngine(sender: sender)
+        defer {
+            engine.stop()
+            host.eventStream.stopConsumer()
+            host.deleteBot()
+            operations.reset()
+        }
+        game.autoPlayMode = .auto
+        game.isConnected = true
+        var events = opening(false) + [draw]
+        events[0][MJAIEventKey.matchLength] = nil
+        let offer = operations.record(seat: 0, operations: [.init(type: .discard)], timeFixed: 30_000,
+                                      contextTile: "2s", source: "ActionDealTile")
+        events[2][MJAIEventKey.oplistSequence] = offer.sequence
+        host.eventStream.startNewGame()
+        let scope = try XCTUnwrap(host.eventStream.matchScope)
+        try host.createBot(playerId: 0, is3P: false)
+        for event in events {
+            host.eventStream.emit(event)
+            _ = try await host.process(event: event)
+        }
+        XCTAssertEqual(game.recommendationsOplistSequence, offer.sequence)
+        let first = try XCTUnwrap(game.recommendations.first)
+        XCTAssertEqual(configReads, 1)
+        let job = try await startDecision(engine) { await engine.runCycle(now: offer.capturedAt) }
+        defer { job.cancel() }
+        let shown = try XCTUnwrap(game.autoPlayCountdown)
+        await host.specifyLength(.east, for: scope)
+        XCTAssertNil(game.autoPlayCountdown)
+        XCTAssertNil(engine.countdown)
+        let done = await XCTWaiter.fulfillment(of: [responses.completed], timeout: 20)
+        XCTAssertEqual(done, .completed, "QA_TIMEOUT: resync")
+        XCTAssertEqual(responses.count, 3)
+        XCTAssertEqual(host.eventStream.matchLength, .east)
+        XCTAssertEqual(game.recommendations.first?.tile, first.tile)
+        XCTAssertEqual(game.recommendationsOplistSequence, offer.sequence)
+        XCTAssertEqual(configReads, 2)
+        let cycle = await job.value
+        XCTAssertEqual(cycle.outcome, .notSent(reason: "cancelled"))
+        XCTAssertEqual(sends, 0)
+        XCTAssertFalse(engine.cancelCountdown(shown.id))
+        let fresh = try await startDecision(engine) { await engine.runCycle() }
+        defer { fresh.cancel() }
+        let replacement = try XCTUnwrap(game.autoPlayCountdown)
+        XCTAssertNotEqual(replacement.id, shown.id)
+        XCTAssertEqual(replacement.sequence, shown.sequence)
+        XCTAssertTrue(engine.cancelCountdown(replacement.id))
+        _ = await fresh.value
+        XCTAssertEqual(sends, 0)
+        await host.resyncBot()
+        let replayed = await XCTWaiter.fulfillment(of: [responses.completed], timeout: 20)
+        XCTAssertEqual(replayed, .completed, "QA_TIMEOUT: history")
+        XCTAssertEqual(configReads, 2, "普通重連重播不得再次詢問雲端")
+    }
+}
+extension MiaiIntegrationTests {
+    func testOnlyMatchingTailCanRemainLiveDuringRuleChange() throws {
+        let folder = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fs.removeItem(at: folder) }
+        let stream = MJAIEventStream(recorder: GameRecorder(directory: folder))
+        let store = LiqiOperationStore()
+        stream.startNewGame()
+        let first = store.record(seat: 0, operations: [.init(type: .discard)])
+        XCTAssertEqual(stream.historyCount(reconsidering: first), 0)
+        for event in opening(false) { stream.emit(event) }
+        var event = draw
+        let other = store.record(seat: 1, operations: [.init(type: .discard)])
+        event[MJAIEventKey.oplistSequence] = other.sequence
+        stream.emit(event)
+        XCTAssertEqual(stream.historyCount(reconsidering: other), 3)
+        let current = store.record(seat: 0, operations: [.init(type: .discard)])
+        event[MJAIEventKey.oplistSequence] = current.sequence
+        stream.emit(event)
+        XCTAssertEqual(stream.historyCount(reconsidering: first), 4)
+        XCTAssertEqual(stream.historyCount(reconsidering: nil), 4)
+        XCTAssertEqual(stream.historyCount(reconsidering: current), 3)
+        stream.emit(["type":"dora", "dora_marker":"P"])
+        XCTAssertEqual(stream.historyCount(reconsidering: current), 5)
+    }
+}
+extension MiaiIntegrationTests {
+    private func recordingFile(_ rows: [[String: Any]]) throws -> URL {
+        let file = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let lines = try rows.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+        try Data(lines.joined(separator: "\n").utf8).write(to: file, options: .atomic)
+        return file
+    }
+
+    func testReviewReasksTemporaryLengthAndRefusesMalformedMetadata() async throws {
+        let seed = try store()
+        let selection = Selection()
+        selection.value.use(try seed.resolve(.fourPlayerH))
+        let models = LocalModelConfiguration(store: seed) { selection.value }
+        var rows = opening(false) + [draw, ["type": "end_kyoku"], ["type": "end_game"]]
+        rows[0][MJAIEventKey.temporaryLength] = true
+        let file = try recordingFile(rows)
+        defer { try? fs.removeItem(at: file) }
+        let original = try Data(contentsOf: file)
+        let panel = LocalReview()
+        panel.start(url: file, models: models)
+        await panel.waitUntilIdle()
+        XCTAssertTrue(panel.needsLength)
+        XCTAssertFalse(panel.complete)
+        if let prompt = panel.lengthPrompt {
+            panel.specifyLength(.east, for: prompt)
+            await panel.waitUntilIdle()
+            XCTAssertTrue(panel.complete)
+            XCTAssertEqual(panel.matchLength, .east)
+            XCTAssertEqual(panel.steps.first?.status.matchLength, .east)
+        }
+        do {
+            _ = try await ReplaySupport.run(events: rows, limit: 0, source: "temporary", models: models)
+            XCTFail("A previous live answer must not silently select the review rule")
+        } catch MCPToolError.invalidParameter(let key, let expected) {
+            XCTAssertEqual(key, "length")
+            XCTAssertTrue(expected.contains("east") && expected.contains("south"))
+        }
+        var observed: [MatchLength?] = []
+        do {
+            _ = try await ReplaySupport.run(events: rows, limit: 0, source: "provisional", models: models,
+                                            length: .east) { _, status, _ in observed.append(status.matchLength) }
+        } catch { XCTFail("A provisional rule must be replaceable. \(error)") }
+        XCTAssertEqual(observed, [.east])
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertNil(try ReplaySupport.recordedRule(in: rows))
+        var fixed = rows
+        fixed[0][MJAIEventKey.temporaryLength] = false
+        XCTAssertEqual(try ReplaySupport.recordedRule(in: fixed), .south)
+        fixed[0][MJAIEventKey.temporaryLength] = nil
+        XCTAssertEqual(try ReplaySupport.recordedRule(in: fixed), .south)
+        for key in [MJAIEventKey.temporaryLength, MJAIEventKey.matchLength] {
+            var misplaced = rows
+            misplaced[1][key] = misplaced[0][key]
+            XCTAssertThrowsError(try ReplaySupport.recordedRule(in: misplaced))
+        }
+        var incomplete = rows
+        incomplete[0][MJAIEventKey.matchLength] = nil
+        XCTAssertThrowsError(try ReplaySupport.recordedRule(in: incomplete))
+        for bad in [0, 1, "true", NSNull()] as [Any] {
+            var invalid = rows
+            invalid[0][MJAIEventKey.temporaryLength] = bad
+            do {
+                _ = try await ReplaySupport.run(events: invalid, limit: 0, source: "bad")
+                XCTFail("A non-boolean marker was accepted")
+            } catch MCPToolError.invalidParameter(let key, _) { XCTAssertEqual(key, "file") }
+        }
+    }
+
+    func testLocalReviewFallsBackForSnapshotThenResumesAtCompleteHand() async throws {
+        let seed = try store()
+        for sanma in [false, true] {
+            let players = sanma ? 3 : 4
+            let selection = Selection()
+            let model = try seed.resolve(sanma ? .threePlayer : .fourPlayerH)
+            selection.value.use(model)
+            let models = LocalModelConfiguration(store: seed) { selection.value }
+            var rows = opening(sanma)
+            rows[1][MJAIEventKey.fromSnapshot] = true
+            rows[1][MJAIEventKey.snapshotState] = [
+                "indexPlayer":0, "zhenting":false, "leftTileCount":30,
+                "rivers":Array(repeating: ["E"], count: players), "riichiSeats":[Int]()
+            ] as [String: Any]
+            let end = ["type":"end_kyoku"]
+            var next = opening(sanma)[1]
+            next["kyoku"] = 2
+            rows += [draw, end, next, draw, end, ["type":"end_game"]]
+            let file = try recordingFile(rows)
+            defer { try? fs.removeItem(at: file) }
+            let original = try Data(contentsOf: file)
+            XCTAssertThrowsError(try MiaiReplay.validate(original, players: players)) {
+                XCTAssertEqual($0 as? ReplayError, .unsupportedSnapshot(line: 2))
+            }
+            do {
+                let reopened = try await LocalReview.read(file, viewer: 0)
+                XCTAssertEqual(reopened, original)
+            } catch { XCTFail("Valid matching seat rejected: \(error)") }
+            do {
+                _ = try await LocalReview.read(file, viewer: 1)
+                XCTFail("Accepted a conflicting viewer on a snapshot")
+            } catch { XCTAssertTrue(error is ReplayError || error is NativeBotError) }
+            var second = opening(sanma, seat: 1)
+            second[1]["kyoku"] = 2
+            second[1][MJAIEventKey.fromSnapshot] = true
+            var state = try XCTUnwrap(rows[1][MJAIEventKey.snapshotState] as? [String: Any])
+            state["indexPlayer"] = 1
+            second[1][MJAIEventKey.snapshotState] = state
+            second += [["type":"tsumo", "actor":1, "pai":"2s"], end, ["type":"end_game"]]
+            let secondFile = try recordingFile(second)
+            defer { try? fs.removeItem(at: secondFile) }
+            do {
+                let data = try await LocalReview.read(secondFile, viewer: nil)
+                XCTAssertEqual(data, try Data(contentsOf: secondFile))
+            } catch { XCTFail("A nonzero recorded seat must not default to zero: \(error)") }
+            var legacy = second
+            legacy[0]["id"] = nil
+            let legacyFile = try recordingFile(legacy)
+            defer { try? fs.removeItem(at: legacyFile) }
+            do {
+                let legacyData = try await LocalReview.read(legacyFile, viewer: 1)
+                XCTAssertEqual(legacyData, try Data(contentsOf: legacyFile))
+            } catch { XCTFail("Explicit viewer must recover a legacy snapshot: \(error)") }
+            do {
+                _ = try await LocalReview.read(legacyFile, viewer: nil)
+                XCTFail("A missing seat requires a viewer")
+            } catch { XCTAssertTrue(error is ReplayError || error is NativeBotError) }
+            for mode in [nil, models] {
+                let review = LocalReview()
+                review.start(url: file, models: mode)
+                await review.waitUntilIdle()
+                XCTAssertTrue(review.complete, "snapshot replay \(players)")
+                XCTAssertFalse(review.failed)
+                XCTAssertEqual(review.steps.map(\.id), [3, 6])
+                XCTAssertEqual(review.steps.first?.status.actualTitle, LoadedModel.builtin(is3P: sanma).info.title)
+                if mode != nil {
+                    XCTAssertEqual(review.steps.first?.status.localAnalysis, .snapshot(model.modelID))
+                    XCTAssertEqual(review.steps.last?.status.actualTitle, model.info.title)
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: file), original)
+        }
+    }
+}
+extension MiaiIntegrationTests {
+    func testPreferenceDamageIsSeparateFromModelFailure() async throws {
+        let suite = "naki.tests.miai.\(UUID().uuidString)"
+        defer { removeIsolatedSuite(suite) }
+        let settings = SettingsStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let location = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fs.removeItem(at: location) }
+        try fs.copyItem(at: store().directory, to: location)
+        let seed = try MiaiModelStore(directory: location)
+        let prefs = location.appendingPathComponent("preferences.json")
+        let damaged = Data("broken".utf8)
+        try damaged.write(to: prefs, options: .atomic)
+        let library = MiaiLibrary(store: seed)
+        let controller = LocalModelSelection()
+        let alt = try seed.resolve(.fourPlayerH)
+        settings.localModels.use(try seed.resolve(.fourPlayer))
+        await library.waitUntilIdle()
+        XCTAssertTrue(library.settingsFailed)
+        XCTAssertTrue(library.canRepairPreferences)
+        XCTAssertEqual(library.installedCount, 3)
+        controller.select(.installed(alt.modelID), is3P: false, library: library, settings: settings)
+        await controller.waitUntilIdle()
+        XCTAssertFalse(controller.failed, "A preference error must not be labelled as a broken model")
+        XCTAssertNil(controller.verifying)
+        XCTAssertEqual(settings.localModels.yonma, "4p")
+        XCTAssertEqual(try Data(contentsOf: prefs), damaged)
+        library.repairPreferences()
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(library.preserved)), damaged)
+        XCTAssertFalse(library.settingsFailed)
+        XCTAssertEqual(try seed.preferences().hardware, .all)
+        XCTAssertEqual(settings.localModels.yonma, "4p")
+        controller.select(.installed(alt.modelID), is3P: false, library: library, settings: settings)
+        await controller.waitUntilIdle()
+        XCTAssertFalse(controller.failed)
+        XCTAssertEqual(settings.localModels.yonma, alt.modelID)
+        await library.waitUntilIdle()
+    }
+
+    func testReviewRejectsBrokenRestorationBeforeAnyDecision() async throws {
+        let state: [String: Any] = ["indexPlayer":0, "zhenting":false, "leftTileCount":30,
+                                    "rivers":[["E"], ["N"], ["S"]], "riichiSeats":[Int]()]
+        var rows = opening(true)
+        rows[1][MJAIEventKey.fromSnapshot] = true
+        rows[1][MJAIEventKey.snapshotState] = state
+        rows += [draw, ["type":"end_kyoku"], opening(true)[1], draw, ["type":"end_kyoku"], ["type":"end_game"]]
+        func reject(_ rows: [[String:Any]], _ reason: String) async throws {
+            let url = try recordingFile(rows)
+            defer { try? fs.removeItem(at: url) }
+            do {
+                _ = try await LocalReview.read(url, viewer: nil)
+                XCTFail("File validation accepted \(reason)")
+            } catch { XCTAssertTrue(error is ReplayError || error is NativeBotError, "\(reason) \(error)") }
+            var seen = [Int]()
+            do {
+                _ = try await ReplaySupport.run(events: rows, limit: 1, source: "test") { index, _, _ in seen.append(index) }
+                XCTFail("MCP accepted \(reason)")
+            } catch { XCTAssertTrue(error is ReplayError || error is NativeBotError, "\(reason) \(error)") }
+            XCTAssertEqual(seen, [], reason)
+        }
+        try await reject(Array(rows.dropLast()), "missing end")
+        for (key, value): (String, Any) in [(MJAIEventKey.fromSnapshot, true), (MJAIEventKey.snapshotState, state),
+                                             (MJAIEventKey.snapshotConsumed, [])] {
+            var orphan = rows
+            orphan[1][MJAIEventKey.fromSnapshot] = nil
+            orphan[1][MJAIEventKey.snapshotState] = nil
+            orphan[1][key] = value
+            try await reject(orphan, "orphan \(key)")
+        }
+        for (index, key, value): (Int, String, Any?) in [
+            (1,MJAIEventKey.fromSnapshot,1), (1,MJAIEventKey.fromSnapshot,nil), (1,MJAIEventKey.snapshotState,nil),
+            (1,MJAIEventKey.snapshotConsumed,["E"]), (2,MJAIEventKey.snapshotState,state),
+            (1,"tehais",[["1p"],[],[]]), (4,"kyoku",0), (4,"tehais",[["E"],[],[]]),
+            (5,MJAIEventKey.fromSnapshot,true), (1,"dora_marker","Z")
+        ] {
+            var bad = rows
+            bad[index][key] = value
+            try await reject(bad, "\(index) \(key)")
+        }
+        for (key, value): (String, Any) in [
+            ("indexPlayer",false), ("zhenting",0), ("leftTileCount",true), ("leftTileCount",56),
+            ("rivers",[["bad"],[],[]]), ("riichiSeats",[true]), ("riichiSeats",[0,0])
+        ] {
+            var bad = rows
+            var info = state
+            info[key] = value
+            bad[1][MJAIEventKey.snapshotState] = info
+            try await reject(bad, key)
+        }
+    }
+}
+extension MiaiIntegrationTests {
+    func testManualPassClearsOnlyTheMatchingCancelledSidebar() async throws {
+        let operations = LiqiOperationStore.shared
+        operations.reset()
+        let game = GameStore()
+        let host = NakiWebCoordinator(store: game)
+        let bridge = host.websocketHandler.majsoulBridge
+        defer { host.deleteBot(); operations.reset() }
+        try host.createBot(playerId: 0, is3P: false)
+        for event in opening(false) { _ = try await host.process(event: event) }
+        let offer = operations.record(seat: 0, operations: [.init(type: .ankan)], source: "ActionDealTile")
+        XCTAssertTrue(operations.cancelAutomatic(offer.sequence))
+        var decision = draw
+        decision[MJAIEventKey.oplistSequence] = offer.sequence
+        _ = try await host.process(event: decision)
+        XCTAssertEqual(game.recommendationsOplistSequence, offer.sequence)
+        XCTAssertTrue(game.botStatus.canKan)
+        XCTAssertTrue(game.awaitingPlayer)
+        let hand = game.tehaiTiles
+        let action = LiqiRequestBuilder.cancel(channel: .selfOperation)
+        func send(_ id: UInt16) {
+            let frame = Data(LiqiEncoder.encodeRequest(method: action.method, fields: action.fields, msgId: id))
+            _ = bridge.observeOutgoing(frame, socketId: 4)
+        }
+        func respond(_ id: UInt16, ok: Bool) {
+            let error = LiqiField.message(field: 1, fields: [.int(field: 1, value: ok ? 0 : 7)])
+            let frame = Data(LiqiEncoder.encodeEnvelope(type: .response, msgId: id, method: "",
+                                                        payload: LiqiEncoder.encodeFields([error])))
+            _ = bridge.parse(frame, socketId: 4)
+        }
+        func timer(_ sequence: UInt64) -> AutoPlayCountdown {
+            .init(id: UUID(), sequence: sequence, action: .none, tile: "", duration: 2, start: .now)
+        }
+        game.autoPlayCountdown = timer(offer.sequence)
+        host.passAccepted(offer.sequence)
+        XCTAssertFalse(game.recommendations.isEmpty, "An unconfirmed pass is still actionable")
+        XCTAssertNotNil(game.autoPlayCountdown)
+        send(16)
+        respond(16, ok: false)
+        XCTAssertEqual(operations.pending?.sequence, offer.sequence)
+        XCTAssertTrue(game.awaitingPlayer)
+        XCTAssertFalse(game.recommendations.isEmpty)
+        send(17)
+        send(18)
+        respond(17, ok: true)
+        XCTAssertNil(game.autoPlayCountdown)
+        XCTAssertNil(operations.pending)
+        XCTAssertFalse(game.awaitingPlayer)
+        XCTAssertTrue(game.statusMessage.isEmpty)
+        XCTAssertFalse(game.botStatus.canKan)
+        XCTAssertTrue(game.recommendations.isEmpty)
+        XCTAssertNil(game.recommendationsOplistSequence)
+        XCTAssertNil(host.bot.lastRecommendationsOplistSequence)
+        XCTAssertTrue(host.bot.lastRecommendations.isEmpty)
+        XCTAssertNil(game.botStatus.inference)
+        XCTAssertEqual(game.tehaiTiles, hand)
+        XCTAssertTrue(game.botStatus.isActive)
+        let newer = operations.record(seat: 0, operations: [.init(type: .discard)])
+        game.apply(controller: host.bot)
+        XCTAssertTrue(game.botStatus.canDiscard)
+        game.statusMessage = "newer"
+        respond(18, ok: true)
+        XCTAssertEqual(operations.pending?.sequence, newer.sequence)
+        XCTAssertTrue(game.botStatus.canDiscard)
+        XCTAssertEqual(game.statusMessage, "newer")
+        operations.markCurrentHandled()
+        game.autoPlayCountdown = timer(offer.sequence)
+        host.passAccepted(offer.sequence)
+        XCTAssertEqual(game.autoPlayCountdown?.sequence, offer.sequence, "A stale acknowledgment must have no effect")
+        host.passAccepted(newer.sequence)
+        XCTAssertEqual(game.autoPlayCountdown?.sequence, offer.sequence, "A different countdown keeps its own lifetime")
+        XCTAssertFalse(operations.acceptManualPass(newer.sequence))
+        XCTAssertFalse(operations.acceptManualPass(offer.sequence))
+    }
+}
+extension MiaiIntegrationTests {
+    func testRestoredHandsRequireCompatibleMeldsAndAvailableTiles() throws {
+        typealias Event = [String: Any]
+        let flag = MJAIEventKey.fromSnapshot
+        let consumed = MJAIEventKey.snapshotConsumed
+        let state = MJAIEventKey.snapshotState
+        let pon: Event = ["type":"pon", flag:true, "actor":0, "target":1, "pai":"E", "consumed":["E","E"]]
+        let other: Event = ["type":"pon", flag:true, "actor":1, "target":2, "pai":"S", "consumed":["S","S"]]
+        let kan: Event = ["type":"ankan", flag:true, "actor":2, "consumed":["F","F","F","F"]]
+        let dora: Event = ["type":"dora", flag:true, "dora_marker":"7s"]
+        let tsumo: Event = ["type":"tsumo", flag:true, "actor":0, "pai":"8p"]
+        let hand = ["1p","2p","3p","4p","5p","6p","7p","8s","9s","N"]
+        func validate(_ prefix: [Event], _ tiles: [String], taken: [String]? = ["E","E"],
+                      turn: Int = 0, rivers: [[String]] = [[],["E"],["S"]]) throws {
+            var rows = opening(true)
+            rows[1][flag] = true
+            rows[1][state] = ["indexPlayer":turn, "zhenting":false, "leftTileCount":19,
+                               "rivers":rivers, "riichiSeats":[Int]()] as Event
+            rows[1][consumed] = taken
+            let hidden = Array(repeating: "?", count: 13)
+            rows[1]["tehais"] = [tiles, hidden, hidden]
+            rows += prefix + [draw, ["type":"end_kyoku"], ["type":"end_game"]]
+            try ReplaySnapshot.validate(rows, players: 3, seat: 0)
+        }
+        // A four-player chi may leave a discard pending on the restored seat.
+        // The same eleven tiles cannot be used with a different active seat or an extra draw.
+        let chi: Event = ["type":"chi", flag:true, "actor":0, "target":3, "pai":"3s", "consumed":["1s","2s"]]
+        func chiOpening(turn: Int, drawn: Bool) throws {
+            var rows = opening(false)
+            rows[1][flag] = true
+            rows[1][state] = ["indexPlayer":turn, "zhenting":false, "leftTileCount":34,
+                               "rivers":[[],["W"],[],["3s"]], "riichiSeats":[1]] as Event
+            rows[1][consumed] = ["1s","2s"]
+            let hidden = Array(repeating: "?", count: 13)
+            rows[1]["tehais"] = [hand + ["9p"], hidden, hidden, hidden]
+            rows.append(chi)
+            if drawn { rows.append(tsumo) }
+            rows += [["type":"dahai", "actor":0, "pai":"9p", "tsumogiri":false],
+                     ["type":"end_kyoku"], ["type":"end_game"]]
+            try ReplaySnapshot.validate(rows, players: 4, seat: 0)
+        }
+        XCTAssertNoThrow(try chiOpening(turn: 0, drawn: false))
+        XCTAssertThrowsError(try chiOpening(turn: 1, drawn: false))
+        XCTAssertThrowsError(try chiOpening(turn: 0, drawn: true))
+        // A call may consume a tile that is also recorded in the target's river.
+        let stand = hand + ["1s", "2s", "3s"]
+        XCTAssertNoThrow(try validate([], stand, taken: nil))
+        XCTAssertNoThrow(try validate([], stand, taken: []))
+        XCTAssertThrowsError(try validate([], stand, taken: ["E"]))
+        XCTAssertThrowsError(try validate([tsumo], stand, taken: nil, rivers: [["8p","8p"],["8p","8p"],[]]))
+        XCTAssertThrowsError(try validate([], stand, taken: nil, rivers: [["1s","1s","1s"],[],[]]))
+        XCTAssertThrowsError(try validate([pon, dora], hand, rivers: [[],[],["7s","7s","7s","7s"]]))
+        XCTAssertNoThrow(try validate([pon, other, kan, dora], hand))
+        XCTAssertNoThrow(try validate([pon], hand + ["E"]))
+        XCTAssertNoThrow(try validate([pon], hand, rivers: [[],["E","E"],[]]))
+        XCTAssertThrowsError(try validate([pon], hand, rivers: [[],["E","E","E"],[]]))
+        let multi: [Event] = ["N","P","W","C"].map { tile in
+            ["type":"pon", flag:true, "actor":1, "target":2, "pai":tile, "consumed":[tile,tile]] as Event
+        }
+        XCTAssertNoThrow(try validate([pon] + multi, hand))
+        XCTAssertThrowsError(try validate([pon, other] + multi, hand))
+        XCTAssertNoThrow(try validate([pon] + Array(repeating: dora, count: 4), hand))
+        XCTAssertThrowsError(try validate([pon, kan, dora, tsumo], hand + ["N"]))
+        var ownKan = kan
+        ownKan["actor"] = 0
+        XCTAssertThrowsError(try validate([ownKan], hand + ["9p"], taken: ["F","F","F","F"]))
+        XCTAssertNoThrow(try validate([other, kan, dora, tsumo], hand + ["1s","2s","3s"], taken: []))
+        XCTAssertNoThrow(try validate([pon], hand + ["5pr"], rivers: [[],[],[]]))
+        XCTAssertThrowsError(try validate([pon], hand, taken: nil))
+        XCTAssertThrowsError(try validate([pon], hand, taken: ["E"]))
+        XCTAssertThrowsError(try validate([pon], hand, taken: ["E","E","E"]))
+        XCTAssertThrowsError(try validate([pon], hand + ["E"], turn: 1))
+        XCTAssertThrowsError(try validate([pon], hand + ["E"], rivers: [["E"], ["E"], []]))
+        XCTAssertThrowsError(try validate([pon], hand, rivers: [[], [], ["9p","9p","9p","9p","9p"]]))
+        XCTAssertThrowsError(try validate([pon, other], hand, rivers: [["S","S"], ["E"], []]))
+        XCTAssertNoThrow(try validate([pon], hand, rivers: [["5pr","5p","5p"], [], []]))
+        XCTAssertThrowsError(try validate([pon], hand, rivers: [["5pr","5p","5p","5p"], [], []]))
+        XCTAssertThrowsError(try validate([pon], hand + ["8p","8p"]))
+        XCTAssertThrowsError(try validate([pon, other, other], hand))
+        XCTAssertThrowsError(try validate([pon, dora, other], hand))
+        XCTAssertThrowsError(try validate([pon, tsumo, dora], hand))
+        XCTAssertThrowsError(try validate([pon, tsumo, tsumo], hand))
+        XCTAssertThrowsError(try validate([pon] + Array(repeating: dora, count: 5), hand))
+        XCTAssertThrowsError(try validate([pon, ["type":"dora", flag:true, "dora_marker":"?"]], hand))
+        XCTAssertThrowsError(try validate([pon, ["type":"tsumo", flag:true, "actor":1, "pai":"1s"]], hand))
+        XCTAssertThrowsError(try validate([pon, ["type":"tsumo", flag:true, "actor":0, "pai":"?"]], hand))
+        for (key, value): (String, Any?) in [
+            ("target", false), ("target", 0), ("target", 3), ("actor", true), ("actor", -1),
+            ("pai", nil), ("pai", "S"), ("type", "chi"), ("type", "ankan"), ("type", "dahai"),
+            (state, [:]), (consumed, []), ("consumed", ["E","?"]), ("consumed", ["E","E","?"]),
+            (flag, false), (flag, 1)
+        ] {
+            var invalid = pon
+            invalid[key] = value
+            XCTAssertThrowsError(try validate([invalid], hand), key)
+        }
+        var badKan = kan
+        badKan["target"] = 0
+        XCTAssertThrowsError(try validate([pon, badKan], hand))
+        badKan["target"] = nil
+        badKan["pai"] = "F"
+        XCTAssertThrowsError(try validate([pon, badKan], hand))
     }
 }
