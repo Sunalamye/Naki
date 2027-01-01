@@ -1,10 +1,13 @@
 """Negative controls for the exploratory harness. No Swift invocation."""
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from probes import ALL, IDS, SUITE, digest, m, project, raw_sources, samples
 from isolated import evidence, selection
 from cache_probe import key
+from relocate import compare, verified_sources
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -39,6 +42,38 @@ class BenchmarkTests(unittest.TestCase):
         for override in (dict(code=124),dict(code=-9),dict(tests=ALL),dict(source=dict(code=1,text="Build failed"))):
             with self.assertRaises(ValueError):
                 probe(text,**override)
+
+    def test_relocation_requires_exact_input_and_rejects_outside_sources(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root/"Test.swift"
+            path.write_bytes(b"class Test {}")
+            checksum = m.engine.digest(path.read_bytes())
+            self.assertEqual(verified_sources(root,{path.name:checksum}), {path.name:path.read_text()})
+            link = root/"Alias.swift"
+            link.symlink_to(path)
+            for wrong in ({}, {path.name:"outdated"}, {str(path):checksum}, {"../Test.swift":checksum},
+                          {link.name:checksum}, {"Test.swift/../Test.swift":checksum}):
+                with self.assertRaises(ValueError):
+                    verified_sources(root,wrong)
+
+    def test_new_selectors_and_duplicate_discoveries_have_no_inherited_verdict(self):
+        p = samples()[0]
+        data = raw_sources([p])
+        class Site:
+            def capture(self, items, old):
+                yield dict(item=items[0])
+
+            def apply(self, recipes, current):
+                item = recipes[0]["item"]
+                yield item, m.engine.digest(item.apply(current[item.file]).encode())
+
+        rows = list(compare(Site(),[p,replace(p,id="extra")],data,data,[replace(p,test="new")]))
+        self.assertEqual([r["status"] for r in rows], ["new tests","duplicate"])
+        self.assertEqual(rows[0]["test"], "new")
+        self.assertEqual(rows[1]["first"],p.id)
+        self.assertEqual(list(compare(Site(),[p],data,{},[]))[0]["status"],"review")
+        self.assertEqual(list(compare(Site(),[p],data,data,[]))[0]["status"],"review")
 
     def test_cache_identity_includes_test_selection_and_implementation(self):
         p = samples()[0]
