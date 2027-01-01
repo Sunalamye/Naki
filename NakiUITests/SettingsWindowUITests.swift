@@ -41,6 +41,33 @@ final class SettingsWindowUITests: NakiUITestCase {
         }
     }
 
+    func testLocalModelMenusStayOnTheAIPage() throws {
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settingsWindow.waitForExistence(timeout: 5))
+        select("ai")
+        let controls = page("ai").descendants(matching: .any)
+        for identifier in ["local-review", "manage-local-models", "installed-model-count"] {
+            XCTAssertTrue(controls[identifier].firstMatch.waitForExistence(timeout: 5), identifier)
+        }
+        let menus = [
+            ("active-model-4p", ["Mortal（內建）", "管理與下載模型…"]),
+            ("active-model-3p", ["AkagiSanma（內建）", "管理與下載模型…"]),
+            ("miai-hardware", ["自動", "僅 CPU", "CPU 與 GPU"])
+        ]
+        for (identifier, choices) in menus {
+            let picker = controls[identifier].firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 5), identifier)
+            XCTAssertTrue(picker.isEnabled)
+            picker.click()
+            for title in choices {
+                XCTAssertTrue(app.menuItems[title].firstMatch.waitForExistence(timeout: 3), title)
+            }
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(eventually { !self.app.menuItems[choices[0]].firstMatch.exists })
+        }
+        XCTAssertFalse(controls["miai-preferences-issue"].firstMatch.exists)
+    }
+
     func testDebugUIOpensClosesAndReportsVisibility() throws {
         _ = try post(#"{"screen":"settings"}"#)
         XCTAssertTrue(try eventually { try self.settingsVisible() }, "POST settings 後 GET 應輪詢到 true")

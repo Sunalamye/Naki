@@ -7,24 +7,33 @@ import XCTest
 /// `/bot/status` 確認，不符就收掉 App；測試只動設定視窗與工具列，不碰遊戲頁面。
 class NakiUITestCase: XCTestCase {
 
-    static let suiteName = "naki.tests.ui"
+    private let suiteName = "naki.tests.ui." +
+        (ProcessInfo.processInfo.environment["NAKI_TEST_RUN_ID"].flatMap(UUID.init(uuidString:)) ?? UUID()).uuidString
     let app = XCUIApplication()
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        let suite = try XCTUnwrap(UserDefaults(suiteName: Self.suiteName))
-        suite.removePersistentDomain(forName: Self.suiteName)
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        suite.removePersistentDomain(forName: suiteName)
         suite.set("關閉", forKey: "naki.autoPlayMode")
         suite.set(true, forKey: "PinMajsoulServer")
         suite.set("zh-Hant", forKey: "naki.appLanguage")
-        app.launchEnvironment["NAKI_UI_TEST_DEFAULTS_SUITE"] = Self.suiteName
-        app.launchEnvironment["NAKI_UI_TEST_KEYCHAIN_SERVICE"] = "org.naki.cloud-inference.uitest"
+        app.launchEnvironment["NAKI_UI_TEST_DEFAULTS_SUITE"] = suiteName
+        let service = ProcessInfo.processInfo.environment["NAKI_UI_TEST_KEYCHAIN_SERVICE"]
+        app.launchEnvironment["NAKI_UI_TEST_KEYCHAIN_SERVICE"] = service?.hasPrefix("org.naki.miai.qa.") == true
+            ? service : "org.naki.miai.qa." + UUID().uuidString
+        if let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] {
+            app.launchEnvironment["CFFIXED_USER_HOME"] = home
+        }
         // argument domain 疊在 suite 之上（`UserDefaults(suiteName:)` 也讀得到）：runner 寫不到 App 的 suite 時模式仍是「關閉」
         app.launchArguments += ["-naki.autoPlayMode", "關閉", "-PinMajsoulServer", "YES"]
     }
 
     override func tearDown() {
         app.terminate()
+        let suite = UserDefaults(suiteName: suiteName)
+        suite?.removePersistentDomain(forName: suiteName)
+        suite?.synchronize()
         super.tearDown()
     }
 

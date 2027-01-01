@@ -57,6 +57,19 @@ func removeIsolatedSuite(_ name: String) {
         XCTFail("拒絕清理非測試 suite：\(name)")
         return
     }
+    let environment = ProcessInfo.processInfo.environment
+    if let id = environment["NAKI_TEST_RUN_ID"].flatMap(UUID.init(uuidString:)),
+       let root = environment["CFFIXED_USER_HOME"], let journal = environment["NAKI_QA_DOMAINS"] {
+        let dir = URL(fileURLWithPath: root).appendingPathComponent("domains-" + id.uuidString)
+        guard dir.path == journal, !name.contains("/") else {
+            XCTFail("Invalid test domain receipt")
+            return
+        }
+        let entry = dir.appendingPathComponent(name)
+        if !FileManager.default.fileExists(atPath: entry.path) {
+            XCTAssertNoThrow(try Data().write(to: entry, options: .withoutOverwriting))
+        }
+    }
     sweeper.track(name)
     removeDomain(name)
     removePlist(name)

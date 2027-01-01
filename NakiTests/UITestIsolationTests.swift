@@ -17,6 +17,18 @@ final class UITestIsolationTests: XCTestCase {
         XCTAssertEqual(CloudKeyStore.resolveService(environment: [:]), "org.naki.cloud-inference")
     }
 
+    func testDebugHostWithoutLaunchOverridesDoesNotReadProductionKeychain() {
+        #if DEBUG
+        let host = ["XCTestConfigurationFilePath": "/test"]
+        XCTAssertEqual(CloudKeyStore.resolveService(environment: host), "org.naki.cloud-inference.uitest")
+        let ui = ["NAKI_UI_TEST_DEFAULTS_SUITE": "naki.tests.ui"]
+        XCTAssertEqual(CloudKeyStore.resolveService(environment: ui), "org.naki.cloud-inference.uitest")
+        var custom = host
+        custom["NAKI_UI_TEST_KEYCHAIN_SERVICE"] = "org.naki.test.custom"
+        XCTAssertEqual(CloudKeyStore.resolveService(environment: custom), "org.naki.test.custom")
+        #endif
+    }
+
     func testTestHostWinsOverUITestSuite() {
         let env = ["XCTestConfigurationFilePath": "/x", "NAKI_UI_TEST_DEFAULTS_SUITE": "naki.tests.ui"]
         XCTAssertEqual(SettingsStore.resolveSuiteName(environment: ["XCTestConfigurationFilePath": "/x"]), "naki.tests.host")

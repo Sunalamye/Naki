@@ -31,6 +31,9 @@ nonisolated enum CloudKeyStore {
         if let service = environment["NAKI_UI_TEST_KEYCHAIN_SERVICE"] {
             return service.isEmpty || service == production ? production + ".uitest" : service
         }
+        if environment["XCTestConfigurationFilePath"] != nil || environment["NAKI_UI_TEST_DEFAULTS_SUITE"] != nil {
+            return production + ".uitest"
+        }
         #endif
         return production
     }
