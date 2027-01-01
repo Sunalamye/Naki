@@ -143,6 +143,9 @@ def host_command(setup, build, target, filters=()):
            "-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile", "-jobs", "4",
            "-destination", "platform=macOS,arch=arm64", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
            "-scmProvider", "system", "COMPILER_INDEX_STORE_ENABLE=NO"]
+    if setup.get("without_diagnostics") is True:
+        require(target == "NakiTests", "Only unit-test mutation probes can opt out of verbose diagnostics")
+        cmd += ["-collect-test-diagnostics", "never"]
     cmd.extend("-only-testing:"+target+("/"+name if name else "") for name in (filters or [""]))
     return cmd
 

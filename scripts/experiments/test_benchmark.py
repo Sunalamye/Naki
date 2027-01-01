@@ -8,6 +8,7 @@ from probes import ALL, IDS, SUITE, digest, m, project, raw_sources, samples
 from isolated import evidence, selection
 from cache_probe import key
 from relocate import compare, verified_sources
+from host_schema import verdict_for_execution
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -79,6 +80,40 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(rows[1]["first"],p.id)
         self.assertEqual(list(compare(Site(),[p],data,{},[]))[0]["status"],"review")
         self.assertEqual(list(compare(Site(),[p],data,data,[]))[0]["status"],"review")
+
+    def test_without_building_needs_a_matching_execution_result_and_an_assertion(self):
+        case = "-[NakiTests.AutoPlayEngineTests testCountdown]"
+        token = "Test Case '"+case+"' "
+        expected = ["testAutoPlayEngineTests/Countdown"]
+        text = (token+"started.\nerror: "+case+" : XCTAssertTrue failed\n"+token+
+                "failed (0.1 seconds).\n** TEST EXECUTE FAILED **\n")
+        def verdict(raw,code=65):
+            return verdict_for_execution(dict(code=code),raw,expected)["status"]
+        self.assertEqual(verdict(text),"detected")
+        passed = token+"started.\n"+token+"passed.\n** TEST EXECUTE SUCCEEDED **\n"
+        self.assertEqual(verdict(passed,0),"survived")
+        self.assertNotEqual(verdict(text.replace("XCTAssertTrue","threw error")),"detected")
+        self.assertNotEqual(verdict(text+"QA_TIMEOUT\n"),"detected")
+        self.assertNotEqual(verdict(text.replace("testCountdown","testChanged")),"detected")
+        for wrong in (text.replace("EXECUTE ", ""),text+passed,text+"** TEST FAILED **\n",
+                      text.replace("FAILED","SUCCEEDED"),text.replace("TEST EXECUTE","TEST BUILD")):
+            with self.assertRaises(ValueError):
+                verdict(wrong)
+        for code in (0,1,124,-9):
+            with self.assertRaises(ValueError):
+                verdict(text,code)
+
+    def test_diagnostics_flag_does_not_change_test_scope(self):
+        setup = {"packages":"packages"}
+        original = m.host_command(setup,"derived","NakiTests",ALL[:1])
+        self.assertNotIn("-collect-test-diagnostics",original)
+        setup["without_diagnostics"] = True
+        filtered = m.host_command(setup,"derived","NakiTests",ALL[:1])
+        index = filtered.index("-collect-test-diagnostics")
+        self.assertEqual(filtered[index+1],"never")
+        self.assertEqual(filtered[:index]+filtered[index+2:],original)
+        with self.assertRaises(ValueError):
+            m.host_command(setup,"derived","NakiUITests")
 
     def test_cache_identity_includes_test_selection_and_implementation(self):
         p = samples()[0]

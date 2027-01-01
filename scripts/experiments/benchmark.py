@@ -65,9 +65,9 @@ def developer(out, work, items, previous):
     return dict(wall=elapsed(start), fresh=runs["executed"], reused=runs["reused"], built=bool(bundle))
 
 
-def paired_host(out, items, reference, workers):
+def paired_host(out, items, reference, workers, without_diagnostics=False):
     """Use only three tests without GUI, keychain, network or model requests for this experiment."""
-    from host_isolation import profile, snapshot
+    from host_isolation import ConcurrentDomains, profile, snapshot
     expected = {RULES, MANUAL, POLICY}
     require([asdict(p) for p in items] == [asdict(p) for p in samples()], "Unexpected test plan")
     require({"MiaiIntegrationTests/test"+p.test if "/" not in p.test else p.test.replace("/", "/test")
@@ -80,7 +80,11 @@ def paired_host(out, items, reference, workers):
     directories = set()
     def prepare(folder):
         directories.add(folder.parent)
-        return m.prepare(folder)
+        setup = m.prepare(folder)
+        setup["without_diagnostics"] = without_diagnostics
+        if cohort is not None:
+            setup["cohort"] = cohort
+        return setup
 
     def baseline(folder, setup, dest, probes):
         # Separate receipts and verification per worker. No shared build directory.
@@ -101,11 +105,12 @@ def paired_host(out, items, reference, workers):
         row = m.check(folder, setup, log, change)
         return dict(row, span=[start, time.monotonic()])
 
-    fingerprints = snapshot(profile())
     start = time.monotonic()
     # Exclusive access to the profile remains held until both workers finish.
     # Never route these partial measurements through release/acceptance.
     with m.batch(evidence):
+        fingerprints = snapshot(profile())
+        cohort = ConcurrentDomains(fingerprints) if workers == 2 else None
         m.engine.execute(args, items, prepare, trial, baseline)
     wall = elapsed(start)
     require(len(directories) == workers and all(not d.exists() for d in directories), "Host cleanup incomplete")
@@ -132,7 +137,8 @@ def paired_host(out, items, reference, workers):
                   b["span"][0] < a["span"][1] for a in rows for b in rows)
     require(overlap == (workers == 2), "Unexpected scheduling")
     acceptance.check_domains(evidence, logs)
-    return dict(wall=wall, workers=workers, overlap=overlap, medianPerEdit=median(x["seconds"] for x in rows),
+    return dict(wall=wall, workers=workers, overlap=overlap, withoutDiagnostics=without_diagnostics,
+                medianPerEdit=median(x["seconds"] for x in rows),
                 sumSeconds=sum(x["seconds"] for x in rows), edits=rows, cleaned=True)
 
 
@@ -144,10 +150,12 @@ def main():
     ap.add_argument("--reference", type=Path, help="complete pure comparison for host parity")
     ap.add_argument("--reuse", type=Path, action="append", default=[], help="prior dev entries to read only")
     ap.add_argument("--workers", type=int, choices=(1,2), default=1)
+    ap.add_argument("--without-diagnostics", action="store_true", help="Omit Xcode verbose failure diagnostics only")
     args = ap.parse_args()
     m.safe_environment()
     require((args.action == "host") == bool(args.reference), "Only --reference for host")
     require(args.workers == 1 or args.action == "host", "Only host takes --workers")
+    require(not args.without_diagnostics or args.action == "host", "Xcode option requires host")
     require(not args.reuse or args.action == "dev", "No cache for comparative benchmarks")
     out = args.out.resolve()
     require(not any(out.is_relative_to(v) for v in [m.ROOT, m.SDK]), "Evidence outside source required")
@@ -174,7 +182,7 @@ def main():
             reference = args.reference.resolve(strict=True)
             summary = json.loads((reference/"experiment.json").read_bytes())
             require(summary["source"] == source and summary["action"] == "pure", "Repeat the pure run on this source")
-            result = paired_host(out,items,reference,args.workers)
+            result = paired_host(out,items,reference,args.workers,args.without_diagnostics)
     require(not work.exists() and m.engine.provenance(m.ROOT) == source, "Cleanup or source drift")
     report = dict(action=args.action, release=False, source=source, elapsed=elapsed(start), result=result,
                   experiments=len(items), cleaned=True)
