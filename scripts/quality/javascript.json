@@ -1,0 +1,29 @@
+{
+  "plugins": "651280efeb00ebd6f98ab16eeccbf9243ba18a72",
+  "suites": {
+    "guard-gaps-harness-regression.cjs": {
+      "count": 14,
+      "caseSHA256": "fb31db6a82fd73f2f3481c295e0958d879f62a2e9a5612a38eafe6a1377b740b"
+    },
+    "keepalive-regression.cjs": {
+      "count": 11,
+      "caseSHA256": "bcd0dd50c7879d5bad958ac4beb12300179437ff71723b0509ceafb1413d938a"
+    },
+    "plugin-regression.cjs": {
+      "count": 42,
+      "caseSHA256": "de200a0303c2f1d294963ac58d3d6c00d8b0118e7ab4679b90b2c57011b8c469"
+    },
+    "plugin-v2-b2-regression.cjs": {
+      "count": 279,
+      "caseSHA256": "ad5e31487d509d6795a0dc916d3093624d15d4e68d855bad1ad5394b00029c1b"
+    },
+    "plugin-v2-p4-regression.cjs": {
+      "count": 24,
+      "caseSHA256": "dc8e9ed8187a7b4ffbf7f8f6cef0351a91b251b2f6f7158c1c766992d97406ad"
+    },
+    "plugin-v2-regression.cjs": {
+      "count": 21,
+      "caseSHA256": "8151f3bfe0def85f95e57355a117e490e4fbcbd859b208695449d66e7a226d8b"
+    }
+  }
+}

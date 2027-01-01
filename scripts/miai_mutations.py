@@ -14,8 +14,12 @@ SDK = Path(os.environ.get("MIAI_SDK_ROOT", ROOT.parent/"MiaiCoreML")).resolve()
 sys.path.insert(0, str(SDK/"scripts/quality"))
 import engine
 import swift_matrix
-from engine import arguments, edit, execute
+from host_isolation import batch, host_run, receipt_path
+from mutantkit import supplement
+from engine import arguments, edit
 from evidence import classify_host
+from host_checks import (BUNDLE, LOCK, SCHEME, hash_file, inventory, pins_at, require,
+                         retarget_private_packages, safe_environment, seed_digest, verify_checkouts)
 
 engine.ROOT = swift_matrix.ROOT = ROOT
 BOT = "command/Services/Bot/"
@@ -28,9 +32,6 @@ RECORDER = "command/Services/Bridge/GameRecorder.swift"
 SETTINGS = "command/App/SettingsStore.swift"
 PANEL = "command/Views/LocalModelSettings.swift"
 MODELS = "command/Models/GameModels.swift"
-BUNDLE = "Naki.xcodeproj"
-SCHEME = BUNDLE+"/xcshareddata/xcschemes/Naki.xcscheme"
-LOCK = BUNDLE+"/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 
 INVALID = "SelectionFailsWhenInstalledReceiptDisappears"
 BLOCK = "AutoPlayEngineTests/CancelledDecisionCannotBypassSenders"
@@ -90,25 +91,17 @@ def prepare(folder):
     # Preserve the production project and Package.resolved, including the SDK pin.
     # Require an explicit, populated Xcode SourcePackages directory.
     packages = Path(os.environ.get("NAKI_QA_PACKAGES", ROOT/"build-test/SourcePackages")).resolve()
-    pins = json.loads((folder/LOCK).read_text())["pins"]
-    sdk_pin = next(dep["state"] for dep in pins if dep["identity"] == "miaicoreml")
-    sdk_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SDK, text=True).strip()
-    if sdk_pin != {"revision": sdk_head, "version": "0.2.0"}:
-        raise RuntimeError("Use Naki's exact MiaiCoreML dependency commit for integration mutations")
-    for dep in pins:
-        package = packages/"checkouts"/dep["location"].split("/")[-1].removesuffix(".git")
-        if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=package, text=True).strip()
-            != dep["state"]["revision"] or subprocess.check_output(["git", "status", "--porcelain"], cwd=package)):
-            raise RuntimeError(f"Unverified dependency {package.name}")
+    pins = pins_at(folder)
+    trees = verify_checkouts(packages, pins, SDK)
     isolated = folder.parent/"SourcePackages"
     subprocess.run(["cp", "-cR", packages, isolated], check=True)
-    state = isolated/"workspace-state.json"
-    # Xcode records absolute paths for binary targets. Retarget only this copy.
-    state.write_text(state.read_text().replace(str(packages)+"/", str(isolated)+"/"))
+    retarget_private_packages(packages, isolated, pins)
     seed = Path(os.environ["MIAI_SEED"]).resolve()
-    assert len(list(seed.glob("*/active/receipt.json"))) == 3
+    seed_hash = seed_digest(seed)
     fixture = folder.parent/"models"
     subprocess.run(["cp", "-cR", seed, fixture], check=True)
+    require(seed_digest(fixture) == seed_hash and verify_checkouts(isolated, pins, SDK) == trees,
+            "Copy changed the fixture or dependency graph")
     home = folder.parent/"test-home"
     home.mkdir()
     # Keep Xcode's SwiftPM resolution records separate from both the user's
@@ -122,6 +115,7 @@ def prepare(folder):
     config.write_text("PRODUCT_BUNDLE_IDENTIFIER = org.naki.miai.qa.t"+uuid4().hex+
                       ".$(TARGET_NAME:rfc1034identifier)\nINFOPLIST_KEY_LSUIElement = YES\n")
     return dict(packages=isolated, home=home, pins=pins, resolver=resolver, config=config,
+                trees=trees, lock=hash_file(folder/LOCK), seed=seed, seed_hash=seed_hash,
                 scheme=xml, fixture=fixture)
 
 
@@ -130,33 +124,54 @@ def isolated_scheme(folder, setup, log):
     # another process's autoplay mode, even if the previous test crashed.
     run_id = uuid4()
     params = {"CFFIXED_USER_HOME": str(setup["home"]), "NAKI_UI_TEST_KEYCHAIN_SERVICE": "org.naki.miai.qa."+uuid4().hex,
-              "NAKI_MIAI_FIXTURE_DIR": str(setup["fixture"]), "NAKI_TEST_RUN_ID": str(run_id)}
+              "NAKI_MIAI_FIXTURE_DIR": str(setup["fixture"]), "NAKI_TEST_RUN_ID": str(run_id),
+              "NAKI_QA_DOMAINS": str(setup["home"]/("domains-"+str(run_id).upper()))}
     variables = "".join(f'<EnvironmentVariable key={quoteattr(k)} value={quoteattr(v)} isEnabled="YES" />'
                         for k, v in params.items())
     xml = setup["scheme"].replace("</TestAction>", f"<EnvironmentVariables>{variables}</EnvironmentVariables></TestAction>")
-    with log.with_suffix(".suite").open("x") as receipt:
-        receipt.write("naki.tests.host."+str(run_id).upper()+"\n")
+    with log.with_suffix(".suite").open("x") as suite:
+        suite.write("naki.tests.host."+str(run_id).upper()+"\n")
+    with receipt_path(log, ".isolation.json").open("x") as audit:
+        json.dump(params, audit, indent=2)
     (folder/SCHEME).write_text(xml)
+    return params
+
+
+def host_command(setup, build, target, filters=()):
+    cmd = ["xcodebuild", "test", "-project", BUNDLE, "-scheme", "Naki", "-derivedDataPath", build,
+           "-clonedSourcePackagesDirPath", setup["packages"], "-disablePackageRepositoryCache", "-skipPackageUpdates",
+           "-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile", "-jobs", "4",
+           "-destination", "platform=macOS,arch=arm64", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
+           "-scmProvider", "system", "COMPILER_INDEX_STORE_ENABLE=NO"]
+    cmd.extend("-only-testing:"+target+("/"+name if name else "") for name in (filters or [""]))
+    return cmd
+
+
+def verify_inputs(folder, setup, deep=False):
+    require(hash_file(folder/LOCK) == setup["lock"], "Xcode changed Package.resolved")
+    if deep:
+        require(verify_checkouts(setup["packages"], setup["pins"], SDK) == setup["trees"], "Dependency drift")
+        require(seed_digest(setup["seed"]) == seed_digest(setup["fixture"]) == setup["seed_hash"], "Fixture drift")
+
+
+def host_env(setup):
+    return dict(os.environ, XCODE_XCCONFIG_FILE=str(setup["config"]), HOME=str(setup["resolver"]),
+                CFFIXED_USER_HOME=str(setup["resolver"]))
 
 
 def run_tests(folder, setup, log, selection):
-    isolated_scheme(folder, setup, log)
+    params = isolated_scheme(folder, setup, log)
     build = folder.parent/"DerivedData"
     tests = sorted({"test"+x for x in selection})
-    cmd = ["xcodebuild", "test", "-project", BUNDLE, "-scheme", "Naki", "-derivedDataPath", build,
-           "-clonedSourcePackagesDirPath", setup["packages"], "-disablePackageRepositoryCache", "-skipPackageUpdates", "-disableAutomaticPackageResolution",
-           "-onlyUsePackageVersionsFromResolvedFile", "-jobs", "4", "-destination", "platform=macOS,arch=arm64",
-           "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "-scmProvider", "system",
-           "COMPILER_INDEX_STORE_ENABLE=NO"]
+    tokens = []
     for token in sorted(set(selection)):
         suite, _, name = token.rpartition("/")
-        cmd.append(f"-only-testing:NakiTests/{suite or 'MiaiIntegrationTests'}/test{name}")
-    env = dict(os.environ, XCODE_XCCONFIG_FILE=str(setup["config"]))
-    env["CFFIXED_USER_HOME"] = str(setup["resolver"])
-    run, text = engine._process(cmd, folder, log, 420, env)
-    if json.loads((folder/LOCK).read_text())["pins"] != setup["pins"]:
-        raise RuntimeError("The test host changed dependency revisions")
-    # Keep the xctest stdout and its digest. Never retain compiled test models.
+        tokens.append(f"{suite or 'MiaiIntegrationTests'}/test{name}")
+    require(tokens and set(tokens).issubset(inventory(folder)), "Missing XCTest selector")
+    cmd = host_command(setup, build, "NakiTests", tokens)
+    with host_run(setup, params, log):
+        run, text = engine._process(cmd, folder, log, 420, host_env(setup))
+    verify_inputs(folder, setup, deep=log.stem.startswith(("before-", "after-")))
     for directory in (setup["home"]/"Library/Caches", build/"Logs/Test"):
         if directory.exists():
             shutil.rmtree(directory)
@@ -165,14 +180,6 @@ def run_tests(folder, setup, log, selection):
 
 def classify_tests(run, text, tests):
     status = classify_host(run, text)
-    # An XCTest readiness deadline can fail with code 65 and a normal assertion.
-    # It is still inconclusive, even if another assertion failed in the same run.
-    if status == "detected" and any(
-            "error: -[NakiTests." in line and any(reason in line.lower() for reason in (
-                "model state did not settle", "asynchronous wait failed", "timed out waiting",
-                "time limit exceeded", "未及時進入預期狀態", "延遲未開始", "等待逾時", "等待超時"))
-            for line in text.splitlines()):
-        status = "timeout"
     if status in ("survived", "detected") and run["cases"] != tests:
         status = "not-run"
     return dict(status=status, **run)
@@ -183,6 +190,13 @@ def check(folder, setup, log, mutation):
 
 
 def baseline(folder, setup, output, probes):
+    environment = dict(fixture=setup["seed_hash"], trees=setup["trees"], lock=setup["lock"])
+    audit = output.parent/"environment.json"
+    if output.name == "before-0":
+        with audit.open("x") as file:
+            json.dump(environment, file, indent=2)
+    else:
+        require(json.loads(audit.read_bytes()) == environment, "Test environment changed")
     tests = {t for m in probes for t in m.test.split("|")}
     result = run_tests(folder, setup, output.with_suffix(".log"), tests)
     output.with_suffix(".json").write_text(json.dumps(result, indent=2))
@@ -200,10 +214,10 @@ def selection(n):
 
 
 def panel_selection(n):
-    if n in (116, 124, 131, 132): return SELECT
-    if n == 135: return INVALID
-    if n in (305, 307, 326, 350): return REVIEW_RULE
-    if n in (301, 302, 303, 315, 345, 346, 376, 380, 383, 386, 390): return LOADER
+    if n in (98, 117, 125, 132, 133, 146): return SELECT
+    if n == 139: return INVALID
+    if n in (309, 311, 330, 354): return REVIEW_RULE
+    if n in (305, 306, 307, 319, 349, 350, 380, 384, 387, 390, 394): return LOADER
 
 
 def plan():
@@ -211,11 +225,11 @@ def plan():
     yield from swift_matrix.operators(CHOICE, "preferences", lambda n: PREFS if n < 40 else None)
     yield from swift_matrix.operators(PANEL, "review", panel_selection)
     yield from swift_matrix.operators(REPLAY, "recording", lambda n:
-        VIEWER if n in (141, 142, 151, 169, 170, 172, 176, 180, 197, 214)
-        else REVIEW_RULE if n in (183, 187, 211) else None)
+        VIEWER if n in (142, 143, 152, 187, 188, 190, 194, 198, 216, 236)
+        else REVIEW_RULE if n in (202, 206, 230) else None)
     yield from swift_matrix.operators(RECORDER, "recording", lambda n: LOADER if n == 128 else None)
     yield from swift_matrix.operators(CONTROLLER, "controller", lambda n:
-        YONMA if n == 193 else AVAIL if n in (199, 272, 273, 274, 657) else LIVE if n == 653 else None)
+        YONMA if n == 193 else AVAIL if n in (199, 272, 273, 274, 664) else LIVE if n == 660 else None)
     yield from swift_matrix.operators(MODELS, "source", lambda n: VIEWER if n == 217 else None)
     yield from swift_matrix.operators(CLOUD, "cloud", lambda n: AVAIL if n == 107 else None)
     yield from swift_matrix.operators(POLICY, "countdown", lambda n: DELAY)
@@ -223,8 +237,98 @@ def plan():
         CANCEL if n in (433, 457) else SEND if n in (432, 434, 448) else None)
     yield from swift_matrix.operators(RULE, "rules", lambda n: LENGTH)
     yield from swift_matrix.operators(AUTO, "countdown", lambda n:
-        CLEAR if n == 832 else SEND if n == 793 else DEADLINE if n == 781 else None)
+        CLEAR if n == 849 else SEND if n == 810 else DEADLINE if n == 798 else None)
+    reset = "AutoPlayEngineTests/DeletingBotCannotDeliverTheHiddenCountdown"
+    refreshed = "AutoPlayEngineTests/ResetBlocksOnlyUntilTheNewBotRecomputesThisOffer"
+    resync = "LengthResyncReplacesTimerAndConsultsOnlyCurrentLiveOffer"
+    tail = "OnlyMatchingTailCanRemainLiveDuringRuleChange"
+    receipt = "Irc2BridgeTests/ManualPassRequiresExactLiveRequestAndSuccessfulReply"
+    sidebar = "ManualPassClearsOnlyTheMatchingCancelledSidebar"
+    manual = "GameToolKanValidationTests/ManualMCPPassNotifiesOnlyForConfirmedCurrentOffer"
+    restored = "RestoredHandsRequireCompatibleMeldsAndAvailableTiles"
+    damaged = "ReviewRejectsBrokenRestorationBeforeAnyDecision"
+    snapshot = "LocalReviewFallsBackForSnapshotThenResumesAtCompleteHand"
+    provisional = "ReviewReasksTemporaryLengthAndRefusesMalformedMetadata"
     for path, group, cases in (
+        (BRIDGE+"MajsoulBridge.swift", "acknowledgment", [
+            ("dispatch", sidebar, "onPassAccepted?(sequence)", "_ = sequence"),
+            ("bind", receipt, "operations.acceptManualPass(sequence)", "false"),
+            ("source", receipt, "offer: offer?.seat == seat ? offer : nil", "offer: offer"),
+        ]),
+        (BRIDGE+"LiqiParser.swift", "acknowledgment", [
+            ("authorize", receipt, "offer.permitsManualAction(LiqiRequestBuilder.cancel(channel: offer.passChannel))", "true"),
+            ("valid", receipt, "guard valid, flags.count", "guard !valid, flags.count"),
+            ("notify", receipt, "acceptedPass = request.passSequence", "acceptedPass = nil"),
+        ]),
+        (OPERATIONS, "acknowledgment", [
+            ("advance", receipt, "handledSequence = sequence\n        return true", "_ = sequence\n        return true"),
+        ]),
+        (CONTROLLER, "acknowledgment", [
+            ("revoke", sidebar, "eventRevision &+= 1\n        clearDecision()\n        return true",
+             "eventRevision &+= 1\n        return true"),
+        ]),
+        (BRIDGE+"NakiWebCoordinator.swift", "acknowledgment", [
+            ("refresh", sidebar, "store.apply(controller: bot)\n        if store.autoPlayCountdown",
+             "if store.autoPlayCountdown"),
+            ("timer", sidebar, "store.autoPlayCountdown = nil", "_ = store.autoPlayCountdown"),
+        ]),
+        ("command/Services/MCP/MCPContext.swift", "manualPass", [
+            ("sent", manual, "sent.success, let response = outcome.response", "let response = outcome.response"),
+            ("server", manual, "LiqiToolResult.serverAccepted(response) else", "true else"),
+            ("notice", manual, "passAccepted(snapshot.sequence)", "_ = snapshot.sequence"),
+        ]),
+        (REPLAY, "snapshot", [
+            ("skip", damaged, "try ReplaySnapshot.validate(events, players: is3P ? 3 : 4, seat: playerId)", "_ = is3P"),
+            ("prefix", damaged, "try validatePrefix(events[first..<index], players: players, seat: seat)", "_ = first"),
+            ("line", restored, "lines.insert(index + 1)", "lines.insert(index)"),
+            ("tail", damaged, "try MiaiReplay.validateForHost(recording, players: players, viewer: seat, restoredLines: lines)", "_ = recording"),
+            ("consume", restored, "consumed == own.flatMap(\\.consumed)", "consumed == melds.flatMap(\\.consumed)"),
+            ("rivers", restored, "known += rivers.flatMap { $0 }", "_ = rivers"),
+            ("called", restored, "rivers[target].remove(at: index)", "_ = index"),
+            ("target", restored, "rivers[target].firstIndex(of: meld.tiles[called])", "rivers[target].firstIndex(of: meld.tiles[called] + \"?\")"),
+            ("dora", restored, "known += doras", "_ = doras"),
+            ("draw", restored, "if let draw { known.append(draw) }", "if let draw { _ = draw }"),
+            ("unify", restored, "replacingOccurrences(of: \"r\", with: \"\")", "replacingOccurrences(of: \"r\", with: \"r\")"),
+            ("hands", restored, "let standing = 13 - 3 * own.count", "let standing = 13 - 3 * melds.count"),
+            ("resolved", provisional, "let recorded = try recordedRule(in: events)", "let recorded = try rule(startGame[MJAIEventKey.matchLength])"),
+        ]),
+        (PANEL, "snapshot", [
+            ("file", damaged, "try ReplaySnapshot.validate(rows, players: players, seat: seat, data: data)", "_ = seat"),
+            ("reader", snapshot, "catch ReplayError.unsupportedSnapshot", "catch ReplayError.invalidRecording"),
+            ("recorded-seat", snapshot, 'viewer ?? RoundSnapshot.integer(start["id"])', "viewer ?? Int(exactly: 0)"),
+            ("explicit-seat", snapshot, 'viewer ?? RoundSnapshot.integer(start["id"])', 'RoundSnapshot.integer(start["id"])'),
+            ("temporary", provisional, "let length = try ReplaySupport.recordedRule(in: events)", "let length = MatchLength.read(opening)"),
+            ("preferences", "PreferenceDamageIsSeparateFromModelFailure", "catch MiaiError.unreadablePreferences", "catch MiaiError.invalidFrame"),
+        ]),
+        (OPERATIONS, "lifecycle", [
+            ("manual", "GameToolKanValidationTests/FailedManualRequestsLeaveVisibleCountdownCancellable",
+             "if automatic { attemptedSequence = sequence }", "attemptedSequence = sequence"),
+            ("preserve", "AutoPlayEngineTests/ManualAttemptDoesNotClaimAutomaticCancellation",
+             "if automatic { attemptedSequence = sequence }", "attemptedSequence = automatic ? sequence : nil"),
+        ]),
+        ("command/App/NakiRuntime.swift", "lifecycle", [
+            ("observer", reset, "autoPlayEngine?.botDidReset()", "_ = autoPlayEngine"),
+        ]),
+        (AUTO, "lifecycle", [
+            ("invalidate", reset, "rebuildingSequence = store.pending?.sequence\n        invalidateActions()",
+             "rebuildingSequence = store.pending?.sequence"),
+            ("sequence", refreshed, "rebuildingSequence = store.pending?.sequence", "rebuildingSequence = nil"),
+            ("offer", refreshed, "guard rebuildingSequence == offer.sequence", "guard rebuildingSequence != offer.sequence"),
+            ("same", refreshed, "ctx.recommendationsOplistSequence == offer.sequence", "true"),
+            ("recommendation", refreshed, "offer.sequence, !ctx.recommendations.isEmpty", "offer.sequence, true"),
+            ("previous", refreshed, "store.automaticState(offer.sequence) == .available", "true"),
+            ("poll", reset, "|| waitingForBot(snapshot, ctx)", ""),
+            ("trigger", reset, "|| waitingForBot(pending, ctx)", ""),
+        ]),
+        (BRIDGE+"NakiWebCoordinator.swift", "lifecycle", [
+            ("reconsider", resync, "await resyncBot(reconsidering: LiqiOperationStore.shared.pending)", "await resyncBot()"),
+            ("suppress", resync, "eventStream.historyCount(reconsidering: offer)", "eventStream.eventCount - 1"),
+        ]),
+        (BRIDGE+"MJAIEventStream.swift", "lifecycle", [
+            ("seat", tail, "offer.seat == getPlayerId()", "true"),
+            ("tail", tail, "as? UInt64 == offer.sequence", "as? UInt64 != offer.sequence"),
+            ("history", tail, "return eventCount - 1", "return eventCount"),
+        ]),
         (RULE, "rules", [
             ("east", LENGTH, "(11, true): self = .east", "(11, true): self = .south"),
             ("south", LENGTH, "(12, true): self = .south", "(12, true): self = .east"),
@@ -253,12 +357,12 @@ def plan():
             ("identity", RECONNECT, "if game == activeGame", "if game != activeGame"),
             ("remember", RECONNECT, "activeGame = game", "activeGame = nil"),
             ("table", RECONNECT, "accountId: accountId, seat: seat, is3P: is3P)", "accountId: accountId, seat: seat, is3P: false)"),
-            ("mode", RECONNECT, "rules.length(is3P: is3P)", "rules.length(is3P: !is3P)"),
-            ("invalid", RECONNECT, '&& msgData["invalidGameRules"] == nil', ""),
-            ("inherit", RECONNECT, "if !resumed || !missing", "if !resumed && !missing"),
-            ("correction", RECONNECT, "if !resumed || !missing", "if !resumed"),
-            ("clear", RECONNECT, "else if resumed && !missing", "else if resumed && missing"),
-            ("record", RECONNECT, "opening[MJAIEventKey.matchLength] = activeLength.rawValue", "_ = activeLength"),
+            ("mode", RECONNECT, "activeRules?.length(is3P: is3P)", "activeRules?.length(is3P: !is3P)"),
+            ("invalid", RECONNECT, 'msgData["invalidGameRules"] != nil || ', ""),
+            ("inherit", RECONNECT, "if !rules.isMissing {", "if true {"),
+            ("correction", RECONNECT, "activeRules = rules", "_ = rules"),
+            ("clear", RECONNECT, "if let prior = activeRules, prior != rules,", "if let prior = activeRules, prior == rules,"),
+            ("record", RECONNECT, "opening[MJAIEventKey.matchLength] = length.rawValue", "_ = length"),
         ]),
         (BRIDGE+"MJAIEventStream.swift", "scope", [
             ("start", SCOPE, "matchScope = UUID()", "matchScope = nil"),
@@ -288,7 +392,7 @@ def plan():
             ("connected", TEMPORARY, "guard store.isConnected, bot.isInitialized", "guard bot.isInitialized"),
             ("temporary", TEMPORARY, "setMatchLength(length, for: scope, temporary: true)",
              "setMatchLength(length, for: scope, temporary: false)"),
-            ("resync", TEMPORARY, "        await resyncBot()\n    }\n\n    func resyncBot()", "        return\n    }\n\n    func resyncBot()"),
+            ("resync", TEMPORARY, "await resyncBot(reconsidering: LiqiOperationStore.shared.pending)", "return"),
         ]),
         (RECORDER, "recorder", [
             ("resume", SCOPE, "event.removeValue(forKey: MJAIEventKey.resumesGame)", "_ = event"),
@@ -564,10 +668,34 @@ def plan():
             yield edit(path, group, group+"-"+name, before, after, test)
 
 
+def execute(args, *steps):
+    safe_environment()
+    out = args.output.resolve()
+    require(not out.is_relative_to(SDK), "Evidence must be outside the SDK")
+    require(args.workers == 1, "One test host per batch")
+    if args.release:
+        from host_checks import clean, public_tags
+        clean(ROOT)
+        clean(SDK)
+        public_tags(ROOT, pins_at(ROOT))
+    if args.plan_only:
+        return engine.execute(args, *steps)
+    with batch(out):
+        engine.execute(args, *steps)
+    if args.release:
+        clean(ROOT)
+        clean(SDK)
+
+
+def matrix():
+    return supplement(ROOT, ROOT/"scripts/quality/mutantkit.json", list(plan()))
+
+
 if __name__ == "__main__":
+    os.umask(0o077)
     parser = arguments(__doc__)
     parser.set_defaults(workers=1)
     args = parser.parse_args()
     if args.workers != 1:
         parser.error("Use one worker to give the Xcode test host exclusive access to the app identifier")
-    execute(args, list(plan()), prepare, check, baseline)
+    execute(args, list(matrix()), prepare, check, baseline)
