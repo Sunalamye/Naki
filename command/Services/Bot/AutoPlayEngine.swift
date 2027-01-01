@@ -379,6 +379,23 @@ final class AutoPlayEngine {
         nap?.cancel()
     }
 
+    // Bot 被移除時，舊序號在伺服器仍然有效。重播完成前不能靠和牌保護
+    // 或逾時跳過重新排程。新授權不受影響，也不把重建誤記為玩家按取消。
+    private var rebuildingSequence: UInt64?
+
+    func botDidReset() {
+        rebuildingSequence = store.pending?.sequence
+        invalidateActions()
+    }
+
+    private func waitingForBot(_ offer: LiqiOperationSnapshot, _ ctx: Context) -> Bool {
+        guard rebuildingSequence == offer.sequence else { return false }
+        guard ctx.recommendationsOplistSequence == offer.sequence, !ctx.recommendations.isEmpty,
+              store.automaticState(offer.sequence) == .available else { return true }
+        rebuildingSequence = nil
+        return false
+    }
+
     /// 模型給了新推薦
     func recommendationsDidChange() {
         wake()
@@ -512,7 +529,7 @@ final class AutoPlayEngine {
         // 這一份 snapshot 會一路傳到 resolver 與 executor。
         // 舊實作在這裡讀一次、延遲之後再讀一次，兩份可以不是同一批（TOCTOU）。
         let snapshot = store.pending
-        if let snapshot, store.automaticState(snapshot.sequence) == .cancelled {
+        if let snapshot, store.automaticState(snapshot.sequence) == .cancelled || waitingForBot(snapshot, ctx) {
             return interrupted(gate: nil)
         }
 
@@ -616,7 +633,7 @@ final class AutoPlayEngine {
         guard state == .idle, !confirmPending else {
             return finish(gate: nil, outcome: .skipped(.actionInFlight))
         }
-        if let pending, store.automaticState(pending.sequence) == .cancelled {
+        if let pending, store.automaticState(pending.sequence) == .cancelled || waitingForBot(pending, ctx) {
             return interrupted(gate: nil)
         }
         let delay = pending.map { wait(for: $0, requested: delay, now: now ?? timing.clock(), manual: true) } ?? 0

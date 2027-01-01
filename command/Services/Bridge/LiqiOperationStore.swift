@@ -456,7 +456,9 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
         guard sending == nil, snapshot?.sequence == sequence, sequence > handledSequence,
               !automatic || cancelledSequence != sequence else { return nil }
         let attempt = Attempt(sequence: sequence)
-        attemptedSequence = sequence
+        // 手動請求只占用傳送通道。即使請求仍在等回覆，使用者也可以
+        // 拒絕本手的自動操作。手動請求的結果不能撤銷先前的自動送出記號。
+        if automatic { attemptedSequence = sequence }
         sending = attempt
         return attempt
     }

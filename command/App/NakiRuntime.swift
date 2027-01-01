@@ -650,6 +650,7 @@ extension NakiRuntime: BotResponseObserving {
 
     /// Bot 被刪除：推薦已清空 → 高亮會送出 `clear()`，標記不會留在畫面上。
     func botDidReset() {
+        autoPlayEngine?.botDidReset()
         Task { [weak self] in
             await self?.session.syncHighlight()
         }

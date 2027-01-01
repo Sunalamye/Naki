@@ -292,10 +292,10 @@ final class NakiWebCoordinator {
     func specifyLength(_ length: MatchLength, for scope: UUID) async {
         guard store.isConnected, bot.isInitialized,
               eventStream.setMatchLength(length, for: scope, temporary: true) else { return }
-        await resyncBot()
+        await resyncBot(reconsidering: LiqiOperationStore.shared.pending)
     }
 
-    func resyncBot() async {
+    func resyncBot(reconsidering offer: LiqiOperationSnapshot? = nil) async {
         guard let playerId = eventStream.getPlayerId() else {
             bridgeLog("[協調器] 無法重新同步: 歷史記錄中找不到 playerId")
             return
@@ -313,7 +313,7 @@ final class NakiWebCoordinator {
             // ☁️ 重放歷史事件期間抑制雲端呼叫：歷史決策不重問伺服器
             // （只涵蓋這條 history 重放；syncGame 重放走 live 路徑，由 CloudBot 依授權序號擋）
             // （否則重連要付 N 決策 × 3s 逾時預算＋額度）
-            bot.prepareForResyncReplay(eventCount: eventStream.eventCount)
+            bot.prepareForResyncReplay(eventCount: eventStream.historyCount(reconsidering: offer))
             store.statusMessage = L10n.text("Bot 已重新同步 (Player \(playerId))")
             startEventConsumer()
             bridgeLog("[協調器] Bot 重新同步成功")

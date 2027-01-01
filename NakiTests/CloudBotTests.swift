@@ -943,3 +943,50 @@ extension CloudBotTests {
         try await attempt(after: 5, [discard], success: true)
     }
 }
+extension CloudBotTests {
+    func testRuleRebuildSendsOnlyTheAuthorizedTailOnce() async throws {
+        let operations = LiqiOperationStore()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let stream = MJAIEventStream(recorder: GameRecorder(directory: dir))
+        stream.startNewGame()
+        defer { stream.stopConsumer() }
+        let offer = operations.record(seat: 0, operations: [.init(type: .discard)])
+        let events: [[String: Any]] = [
+            ["type":"start_game", "id":0, "names":["a","b","c","d"], MJAIEventKey.matchLength:"east",
+             MJAIEventKey.temporaryLength:true],
+            ["type":"start_kyoku", "kyoku":1, "bakaze":"E"],
+            ["type":"tsumo", "actor":0, "pai":"1m", MJAIEventKey.oplistSequence:offer.sequence]
+        ]
+        for event in events { stream.emit(event) }
+        for phase in ["history", "temporary", "expired"] {
+            let local = StubEngine()
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [CloudMockURLProtocol.self]
+            let bot = CloudBot(local: local, playerId: 0, is3P: false, configProvider: {
+                .init(enabled: true, baseURL: "http://mock.test", apiKey: "fixture", model4P: "4p-x", model3P: "")
+            }, serverAuthorization: { operations.pending?.sequence == $0 }, canDecline: { false },
+               clientConfiguration: config)
+            CloudMockURLProtocol.reset(script: [(200, #"{"reaction":{"type":"dahai","pai":"5p"},"model":"4p-x"}"#, [:])])
+            defer { CloudMockURLProtocol.reset(script: []) }
+            let history = stream.historyCount(reconsidering: phase == "history" ? nil : offer)
+            bot.suppressCloud(forNextEvents: history)
+            for event in events.dropLast() { _ = try await bot.react(events: [event]) }
+            XCTAssertTrue(CloudMockURLProtocol.captured.isEmpty)
+            if phase == "expired" { operations.markCurrentHandled() }
+            local.script = [localDahai("1m"), localDahai("1m")]
+            let last = try XCTUnwrap(events.last)
+            let result = try await bot.react(events: [last])
+            XCTAssertEqual(result?.source, phase == "temporary" ? "cloud:4p-x" : "local")
+            if phase == "temporary" {
+                let request = try XCTUnwrap(CloudMockURLProtocol.captured.first)
+                let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+                let history = try XCTUnwrap(body["events"] as? [[String: Any]])
+                XCTAssertEqual(history.map { $0["type"] as? String }, ["start_game","start_kyoku","tsumo"])
+                XCTAssertFalse(history.flatMap(\.keys).contains { $0.hasPrefix("__naki") })
+                _ = try await bot.react(events: [last])
+            }
+            XCTAssertEqual(CloudMockURLProtocol.captured.count, phase == "temporary" ? 1 : 0, phase)
+        }
+    }
+}

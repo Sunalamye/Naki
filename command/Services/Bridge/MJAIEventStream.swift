@@ -63,6 +63,16 @@ class MJAIEventStream {
     /// 事件歷史數量
     var eventCount: Int { eventHistory.count }
 
+    /// 臨時指定賽制時，只有最後一筆與本家現有授權完全一致才是活決策。
+    /// 雲端引擎會在實際請求前及回覆後再次核對序號。
+    func historyCount(reconsidering offer: LiqiOperationSnapshot?) -> Int {
+        guard let offer, offer.seat == getPlayerId(),
+              eventHistory.last?[MJAIEventKey.oplistSequence] as? UInt64 == offer.sequence else {
+            return eventCount
+        }
+        return eventCount - 1
+    }
+
     /// MainActor class 在 NakiTests host 釋放會 SIGABRT（見 CLAUDE.md「專案結構的坑」）
     nonisolated deinit { }
 

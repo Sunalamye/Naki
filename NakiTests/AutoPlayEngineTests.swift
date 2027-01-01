@@ -130,7 +130,7 @@ final class AutoPlayEngineTests: XCTestCase {
         while controlArrival == nil && ProcessInfo.processInfo.systemUptime - controlStart < 2.5 {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
-        let latency = try XCTUnwrap(controlArrival) - controlStart
+        let latency = try XCTUnwrap(controlArrival, "QA_TIMEOUT: control action") - controlStart
         XCTAssertLessThan(latency, 0.45)
         control.stop()
         for trigger in ["sequence", "mode", "round", "manual", "silent"] {
@@ -161,7 +161,7 @@ final class AutoPlayEngineTests: XCTestCase {
             while engine.state == .idle && ProcessInfo.processInfo.systemUptime < timeout {
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
-            guard case .waiting(_, let seconds) = engine.state else { return XCTFail("延遲未開始") }
+            guard case .waiting(_, let seconds) = engine.state else { return XCTFail("QA_TIMEOUT: 延遲未開始") }
             XCTAssertEqual(seconds, 0.8, accuracy: 0.001)
             try await Task.sleep(nanoseconds: 50_000_000)
             let next = tsumoSnapshot(store)
@@ -176,38 +176,11 @@ final class AutoPlayEngineTests: XCTestCase {
             while sends.isEmpty && ProcessInfo.processInfo.systemUptime - changed < 2 {
                 try await Task.sleep(nanoseconds: 5_000_000)
             }
-            let elapsed = try XCTUnwrap(sends.first) - changed
+            let elapsed = try XCTUnwrap(sends.first, "QA_TIMEOUT: replacement") - changed
             engine.stop()
             XCTAssertEqual(targets.first, next.sequence)
             XCTAssertEqual(actions.first, true)
             XCTAssertLessThan(elapsed, 0.45, "\(trigger) 舊決策等待不能拖住無延遲的和牌")
-        }
-    }
-
-    private func waitForDelayCondition(_ condition: () -> Bool) async throws {
-        let end = ProcessInfo.processInfo.systemUptime + 0.6
-        while !condition() && ProcessInfo.processInfo.systemUptime < end {
-            try await Task.sleep(nanoseconds: 2_000_000)
-        }
-        XCTAssertTrue(condition(), "未及時進入預期狀態")
-    }
-
-    // Observe the cycle itself. An immediate send or early return must reach the
-    // caller's countdown assertion without expiring a wait for a missing timer.
-    private func startDecision(_ engine: AutoPlayEngine,
-                               _ operation: @escaping @MainActor () async -> AutoPlayCycle) async throws
-        -> Task<AutoPlayCycle, Never> {
-        var finished = false
-        let run = Task { @MainActor in
-            defer { finished = true }
-            return await operation()
-        }
-        do {
-            try await waitForDelayCondition { finished || engine.state != .idle }
-            return run
-        } catch {
-            run.cancel()
-            throw error
         }
     }
 
@@ -2103,5 +2076,153 @@ extension AutoPlayEngineTests {
         let stopped = await second.value
         XCTAssertEqual(stopped.outcome, .notSent(reason: "cancelled"))
         XCTAssertEqual(calls, 0)
+    }
+}
+extension AutoPlayEngineTests {
+    // Drive the actual observer and timer. A vanished view alone does not establish cancellation.
+    func testDeletingBotCannotDeliverTheHiddenCountdown() async throws {
+        XCTAssertTrue(SettingsStore.isTestHost)
+        let store = LiqiOperationStore.shared
+        store.reset()
+        defer { store.reset() }
+        let runtime = NakiRuntime()
+        var sent: [UInt64] = []
+        let sender = LiqiActionSender()
+        sender.sendHandler = { _ in
+            if let seq = store.pending?.sequence {
+                sent.append(seq)
+                store.markHandled(seq)  // avoid retrying a failed transport in this test
+            }
+            return .failure("test transport")
+        }
+        let engine = runtime.configureAutoPlayEngine(sender: sender)
+        defer { engine.stop() }
+        runtime.store.autoPlayMode = .auto
+        let first = tsumoSnapshot(store)
+        let pending = try await startDecision(engine) { await engine.runCycle(now: first.capturedAt) }
+        defer { pending.cancel() }
+        let timer = try XCTUnwrap(runtime.store.autoPlayCountdown)
+        XCTAssertEqual(timer.sequence, first.sequence)
+        XCTAssertEqual(timer, engine.countdown)
+        runtime.coordinator.deleteBot()
+        XCTAssertNil(runtime.store.autoPlayCountdown)
+        XCTAssertNil(engine.countdown)
+        let cycle = await pending.value
+        XCTAssertEqual(cycle.outcome, .notSent(reason: "cancelled"))
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(engine.state, .idle)
+        XCTAssertEqual(store.pending?.sequence, first.sequence)
+        engine.recommendationsDidChange()
+        engine.modeDidChange()
+        let poll = await engine.runCycle()
+        let triggered = await engine.runManualCycle()
+        XCTAssertEqual(poll.outcome, .notSent(reason: "cancelled"))
+        XCTAssertEqual(triggered.outcome, .notSent(reason: "cancelled"))
+        XCTAssertEqual(sent, [])
+        let next = tsumoSnapshot(store)
+        let resumed = try await startDecision(engine) { await engine.runCycle(now: next.capturedAt) }
+        defer { resumed.cancel() }
+        let replacement = try XCTUnwrap(runtime.store.autoPlayCountdown)
+        XCTAssertEqual(replacement.sequence, next.sequence)
+        XCTAssertFalse(engine.cancelCountdown(timer.id))
+        XCTAssertTrue(engine.cancelCountdown(replacement.id))
+        _ = await resumed.value
+        XCTAssertEqual(sent, [])
+    }
+
+    func testManualAttemptDoesNotClaimAutomaticCancellation() async throws {
+        let store = LiqiOperationStore()
+        let seq = tsumoSnapshot(store).sequence
+        let manual = try XCTUnwrap(store.beginAttempt(seq))
+        XCTAssertNil(store.beginAttempt(seq, automatic: true))
+        XCTAssertEqual(store.automaticState(seq), .available)
+        XCTAssertTrue(store.cancelAutomatic(seq))
+        XCTAssertTrue(store.finishAttempt(manual, accepted: false))
+        XCTAssertEqual(store.automaticState(seq), .cancelled)
+        XCTAssertNil(store.beginAttempt(seq, automatic: true))
+        let explicit = try XCTUnwrap(store.beginAttempt(seq))
+        XCTAssertTrue(store.finishAttempt(explicit, accepted: true))
+        XCTAssertEqual(store.automaticState(seq), .expired)
+
+        let next = tsumoSnapshot(store).sequence
+        let automatic = try XCTUnwrap(store.beginAttempt(next, automatic: true))
+        XCTAssertTrue(store.finishAttempt(automatic, accepted: false))
+        let failed = try XCTUnwrap(store.beginAttempt(next))
+        XCTAssertTrue(store.finishAttempt(failed, accepted: false))
+        XCTAssertEqual(store.automaticState(next), .attempted)
+        XCTAssertFalse(store.cancelAutomatic(next))
+    }
+}
+extension AutoPlayEngineTests {
+    func testResetBlocksOnlyUntilTheNewBotRecomputesThisOffer() async throws {
+        let store = LiqiOperationStore()
+        let sender = LiqiActionSender()
+        var calls = 0
+        sender.sendHandler = { _ in calls += 1; return self.ok() }
+        let offer = tsumoSnapshot(store)
+        var ctx = AutoPlayEngine.Context(mode: .auto, seat: 0)
+        let engine = AutoPlayEngine(store: store, sender: sender, timing: timing(),
+                                    context: { ctx })
+        defer { engine.stop() }
+        engine.botDidReset()
+        ctx.recommendationsOplistSequence = offer.sequence
+        let empty = await engine.runCycle()
+        XCTAssertEqual(empty.outcome, .notSent(reason: "cancelled"))
+        ctx.recommendations = discardRecommendation
+        ctx.recommendationsOplistSequence = offer.sequence &+ 1
+        let old = await engine.runManualCycle()
+        XCTAssertEqual(old.outcome, .notSent(reason: "cancelled"))
+        XCTAssertEqual(calls, 0)
+        ctx.recommendationsOplistSequence = offer.sequence
+        let current = await engine.runCycle()
+        XCTAssertEqual(current.outcome, .sent(action: .hora, tile: "5p", attempts: 1))
+        XCTAssertEqual(calls, 1)
+
+        let retry = tsumoSnapshot(store)
+        ctx.recommendationsOplistSequence = retry.sequence
+        let attempt = try XCTUnwrap(store.beginAttempt(retry.sequence, automatic: true))
+        engine.botDidReset()
+        XCTAssertTrue(store.finishAttempt(attempt, accepted: false))
+        let attempted = await engine.runCycle()
+        XCTAssertEqual(attempted.outcome, .notSent(reason: "cancelled"))
+        XCTAssertEqual(calls, 1)
+
+        let next = tsumoSnapshot(store)
+        ctx.recommendationsOplistSequence = next.sequence
+        let fresh = await engine.runCycle()
+        XCTAssertEqual(fresh.outcome, .sent(action: .hora, tile: "5p", attempts: 1))
+        XCTAssertEqual(calls, 2)
+    }
+}
+
+@MainActor
+func waitForDelayCondition(_ condition: @MainActor () -> Bool) async throws {
+    let end = ProcessInfo.processInfo.systemUptime + 2
+    while !condition() && ProcessInfo.processInfo.systemUptime < end {
+        try await Task.sleep(nanoseconds: 2_000_000)
+    }
+    guard condition() else {
+        XCTFail("QA_TIMEOUT: waiting for execution state")
+        throw CancellationError()
+    }
+}
+
+// Observe the cycle itself. An immediate send or early return must reach the
+// caller's countdown assertion without expiring a wait for a missing timer.
+@MainActor
+func startDecision(_ engine: AutoPlayEngine,
+                   _ operation: @escaping @MainActor () async -> AutoPlayCycle) async throws
+    -> Task<AutoPlayCycle, Never> {
+    var finished = false
+    let run = Task { @MainActor in
+        defer { finished = true }
+        return await operation()
+    }
+    do {
+        try await waitForDelayCondition { finished || engine.state != .idle }
+        return run
+    } catch {
+        run.cancel()
+        throw error
     }
 }
