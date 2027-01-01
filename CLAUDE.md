@@ -41,13 +41,13 @@ curl -X POST http://127.0.0.1:8765/js \
 
 | Property | Current value |
 |----------|---------------|
-| App version | 2.22.0（`MARKETING_VERSION`；MCP `serverInfo.version`／`get_status.appVersion`／Debug 首頁都讀 `NakiAppVersion` 這一份） |
+| App version | 2.22.1（`MARKETING_VERSION`；MCP `serverInfo.version`／`get_status.appVersion`／Debug 首頁都讀 `NakiAppVersion` 這一份） |
 | macOS target | 26.0 |
 | iOS target | 17.0 |
 | Swift | 5.0 project setting |
 | Web client | Unity WebGL `chs_t-WebGL-release-4.0.45(45)`（2026-08-01 live） |
 | 內建 AI package | MortalSwift 0.6.0／`da7238c…`（含 AkagiSanma 三麻引擎；由已提交的 `Package.resolved` 釘住） |
-| 按需下載 AI package | MiaiCoreML 0.2.0／`92e6b94…`。三麻 3p，四麻 4p、4p-H，各一份 FP32。清單與權重由獨立專案分發 |
+| 按需下載 AI package | MiaiCoreML 0.2.1／`c79a9b8…`。三麻 3p，四麻 4p、4p-H，各一份 FP32。清單與權重由獨立專案分發 |
 | 預設模式 | **新安裝預設 `.auto`（自動送出）**（`AutoPlayModeStore.defaultMode`；2026-10-12 用戶裁決 U3 維持現狀）。Legacy path 不支援自動送出，會收斂成 `.recommend` |
 | Debug／MCP | loopback port 8765，same process／same port |
 | 設定介面 | macOS 是 `Settings` scene 的獨立設定視窗（主視窗工具列的齒輪 `SettingsLink`），四個分頁：一般／連線／AI／開發者；iOS 是單頁捲動的四段，「開發者」預設折疊。分頁歸屬只在 `AdvancedSettingsSheet` 的 `SettingsTab`／`page(_:)` 定義；`/debug/ui` 的 `showAdvancedSettings` 在 macOS 回報設定視窗實際可見，`/screenshot?window=settings` 截設定視窗（背景透明、深色模式文字為白色，檢視時疊深色底） |
@@ -200,10 +200,13 @@ resolver 純邏輯會讓 server tsumo／ron 凌駕 AI；下面兩個 integration
 
 ## MiaiCoreML／本機模型
 
-- 四麻預設 Mortal、三麻預設 AkagiSanma。`SettingsStore.localModels` 在獨立的偏好鍵保存兩個可選 ID 和東風局設定。裝置偏好由 SDK 管理。`LocalModelConfiguration.live` 每個完整局首讀設定，複盤固定開始當下的選擇。
+- 四麻預設 Mortal、三麻預設 AkagiSanma。`SettingsStore.localModels` 只保存三麻和四麻各自的模型 ID。SDK 管理運算裝置偏好。讀寫錯誤須在裝置選單旁提示，確認備份成功後才能重設損壞的偏好。`LocalModelConfiguration.live` 每個完整局首讀設定，複盤固定開始當下的選擇。
+- 賽制屬於本場。由 `ResAuthGame.game_config` 讀直接模式（四麻 1／2，三麻 11／12）和段位入口 `meta.mode_id`，後者查 `MatchModeTable`。兩者的數值意義不同。不要按場風推測。只有同一 UUID、帳號、座位和桌型的重連能沿用。遺漏欄位或相同的特殊場模式可沿用暫定值。規則損壞、互相矛盾、特殊模式改變或換場必須清除。伺服器明示的賽制優先。
+- `__nakiTemporaryLength` 只標記本場臨時選擇。錄影不得將它升格為已知規則，使用 Miai 複盤要重新詢問。重算時廢止舊倒數，歷史事件只重建狀態。只有末筆仍對應當前授權才可要求雲端推論。
 - 管理頁先顯示本機資料，背景檢查 GitHub 的簽署清單。只有使用者點下載、更新或修復才傳輸權重。不要把清單、下載檔、模型收據或金鑰加進 Naki。啟動、重新連線及讀取偏好都不觸發下載。
 - `MiaiBot` 逐筆餵給獨立 actor 上的 `MiaiAnalyzer`，保持內建引擎同步。遇到缺失的歷史或非完整快照，在下一局完整開局重試。實際建議來源是 `local-miai3p` 或 `local-miai4p`，雲端啟用時沿用原先的對局優先順序。既有的操作表與時序授權仍必須通過。
-- 本機複盤重建獨立控制器，清掉錄影的操作序號，不接雲端。牌譜缺 id 可以另給觀看座位，不能覆寫既有資料。`NakiTests/MiaiIntegrationTests.swift` 需要隔離的 `NAKI_MIAI_FIXTURE_DIR`。異變測試使用 `scripts/miai_mutations.py`，重現方式見 [MiaiCoreML 驗收指南](https://github.com/Sunalamye/MiaiCoreML/blob/main/docs/VALIDATION.md)。
+- 本機複盤重建獨立控制器，清掉錄影的操作序號，不接雲端。牌譜缺 id 可以另給觀看座位，不能覆寫既有資料。含快照的自錄牌譜同時驗證 Naki 的還原資料及 SDK 的整場事件順序。只有通過兩層檢查的快照局才交給內建引擎。詳見[狀態轉換表](docs/decision-lifecycle.md)。
+- 建置與測試使用[獨立副本和驗收指引](.claude/skills/release-manager/references/reference.md)。異變前後須核對每個測試名稱、隔離證據和斷言。`scripts/quick_rules.py` 只能快速驗證規則解析，不能代替完整宿主回歸。未實機驗證的項目見 [AUDIT.md](AUDIT.md)。
 - [Miai Mahjong by nanomena](https://riichi.miai.moe/) 的轉換模型沿用 Miai Model License 1.0，作者在發布說明中建議避免於線上真人對局使用即時輔助。使用者應遵守各平台規則。
 
 ## MortalSwift／內建模型

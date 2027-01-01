@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Sunalamye/Naki/releases/latest"><img src="https://img.shields.io/badge/version-2.22.0-green" alt="最新發行版"></a>
+  <a href="https://github.com/Sunalamye/Naki/releases/latest"><img src="https://img.shields.io/badge/version-2.22.1-green" alt="最新發行版"></a>
   <a href="#快速開始"><img src="https://img.shields.io/badge/macOS-26%2B-255D91" alt="macOS 26 以上"></a>
   <a href="#快速開始"><img src="https://img.shields.io/badge/iOS-17%2B-255D91" alt="iOS 或 iPadOS 17 以上"></a>
 </p>
@@ -112,7 +112,11 @@ Naki 提供多種本機 AI 模型及推論介面，使用者可依需求自行�
 
 1. 開啟「模型管理」。Naki 先顯示本機資料，再向 GitHub 取得簽署清單。點「下載模型」才會下載該模型的一份 FP32 檔案，約 46–47 MB。管理頁可查看版本、來源和授權，也可更新、取消下載、重新下載或移除。更新失敗或取消時，原本可用的版本會保留。
 2. 驗證、編譯和試算成功後，回到「本機模型」選用。Miai 的運算裝置預設「自動」，可改為「僅 CPU」或「CPU 與 GPU」，共用同一份權重。模型和裝置變更從下一個完整局首或下一次複盤生效。雲端推論開啟時，對局仍優先使用雲端。
-3. 在「牌譜複盤」選擇最近的對局或完整的 `.mjai.jsonl`。對局自動辨識東風或半莊，並將賽制存入牌譜。若無法辨識或舊牌譜缺少賽制，使用 Miai 時才需臨時指定。舊牌譜沒有 `id` 時，先指定觀看座位。已安裝的模型可離線複盤。
+3. 在「牌譜複盤」選擇最近的對局或完整的 `.mjai.jsonl`。對局自動辨識東風或半莊，並將賽制存入牌譜。舊牌譜沒有 `id` 時，先指定觀看座位。已安裝的模型可離線複盤。
+
+**賽制與重連**　無法辨識賽制時，使用 Miai 才需要為本場指定。若錄影只記下臨時選擇，或舊牌譜缺少賽制，複盤時可重新指定。重連後的錄影若只有局中快照，Naki 會先檢查手牌、副露和事件順序。可還原的這一局由內建模型分析，下一個完整局首再嘗試使用已選的 Miai。
+
+**裝置設定損壞**　若「運算裝置」下方出現修復提示，可保留原設定檔的備份並恢復預設值。已安裝的模型不必重新下載。
 
 [Miai Mahjong by nanomena](https://riichi.miai.moe/) 的作者在[原始發布說明](https://github.com/nanomena/mikiri/releases/tag/v2613)中建議避免於線上真人對局使用即時輔助。這是公平遊戲建議。權重適用 [Miai Model License 1.0](https://github.com/Sunalamye/MiaiCoreML/blob/main/licenses/MODEL-LICENSE.txt)，[Core ML 轉換與下載](https://github.com/Sunalamye/MiaiCoreML)由獨立專案維護。
 
