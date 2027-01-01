@@ -30,6 +30,7 @@ git -C "$NAKI_PLUGINS_DIR" checkout --detach "$(python3.13 -c 'import json; prin
 ```sh
 export MIAI_SDK_ROOT MIAI_SEED
 python3.13 -m unittest discover -s scripts -p 'test_*.py'
+python3.13 -m unittest discover -s scripts/experiments -p 'test_*.py'
 python3.13 scripts/qa.py resolve "$EVIDENCE/resolve"
 export NAKI_QA_PACKAGES="$EVIDENCE/resolve/SourcePackages"
 ```
@@ -46,6 +47,8 @@ python3.13 scripts/mutate.py --diff "$PREV_TAG" --files LiqiParser --list
 ```
 
 `quick_rules.py` 取用原始規則解碼器和同一個 XCTest，以 SwiftPM 檢查正常、故障注入和還原後結果。不建置 GUI。適合快速確認規則。跨元件行為仍要跑完整 App。舊的 `mutate.py` 在移除 `--list` 後也使用臨時目錄，請用 `--tests 類別/test方法`、`--limit` 和 `--out` 明確控制範圍。增量異變不合併到正式數字。
+
+[加速實測與重現指令](../../../../docs/archive/notes/mutation-acceleration-implementation-notes.md)記錄七個代表案例。開發期間可使用 `scripts/experiments/benchmark.py dev`，每次指定新的證據目錄，用 `--reuse` 指向已完成的 `entries` 目錄。舊結果與新執行分開列示。異變配方可用 `scripts/experiments/relocate.py` 比對新版語法位置，找不到或位置不唯一的項目須重新審閱。
 
 ## 候選版
 
@@ -65,6 +68,8 @@ python3.13 "$MIAI_SDK_ROOT/scripts/quality/results.py" "$EVIDENCE/mutations" --a
 使用 MutantKit 1.4.0 時，先核對其產生的完整清單與本版審過的範圍和測試對應。修改 Swift 檔後如需更新範圍，檢查 `scripts/quality/mutantkit.json` 的 `scope`，將新對應另存成 JSON。用上面的匯入器加 `--scope 新對應.json` 並指定全新的輸出檔案，審閱後再替換清單。比較異變後完整檔案內容來去重。
 
 UI 和單元測試須開始及通過所有預期案例。增量或完整異變都先後檢查基準，只採計指定測試完整執行後的斷言失敗。逾時、跳過、漏跑、崩潰、未處理錯誤及編譯失敗都需要排查並重驗。存活項先補邊界案例再重跑，任何等價結論都需附可審閱的來源、測試和檔案摘要，不加入檢出數。
+
+正式驗收的每個異變都在單一隔離宿主逐項修改原碼並執行。只對個別異變使用 `-collect-test-diagnostics never`，保留原始測試輸出。前後基準、完整回歸與 UI 使用 Xcode 預設診斷。禁止以實驗快取、測試分支切換或純 Swift 結果抵扣正式項目。
 
 ## 封裝與公開
 

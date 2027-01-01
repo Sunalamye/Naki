@@ -1,0 +1,638 @@
+{
+  "anchorSample": {
+    "build": 4.715,
+    "cold": 0.3417,
+    "duplicates": 1,
+    "hot": 0.0022,
+    "recipes": "fa7172a4dbc98a9e814bb54f26565c189201771ac17a63b57c2929ac10487316",
+    "rejected": [
+      "changed",
+      "ambiguous",
+      "comment"
+    ],
+    "shifted": 7,
+    "unique": 7
+  },
+  "cache": {
+    "changedLogRejected": true,
+    "fullHot": 1.2046,
+    "interruption": 143,
+    "invalidated": {
+      "code": 7,
+      "compiledInputs": 7,
+      "configuration": 7,
+      "dependencies": 7,
+      "fixtures": 7,
+      "judge": 7,
+      "package": 7,
+      "selectors": 7,
+      "tests": 7,
+      "toolchain": 7
+    },
+    "reexecuted": [
+      "rules-corrupt"
+    ],
+    "resume": {
+      "executed": [
+        "lifecycle-manual",
+        "lifecycle-preserve",
+        "delay-margin",
+        "delay-deadline",
+        "delay-progress"
+      ],
+      "reused": [
+        "rules-corrupt",
+        "MatchLength-027-039"
+      ]
+    },
+    "separateProcess": {
+      "built": false,
+      "elapsed": 1.5039,
+      "fresh": [],
+      "reused": [
+        "rules-corrupt",
+        "MatchLength-027-039",
+        "lifecycle-manual",
+        "lifecycle-preserve",
+        "delay-margin",
+        "delay-deadline",
+        "delay-progress"
+      ],
+      "wall": 1.2298
+    },
+    "testChanged": {
+      "built": true,
+      "elapsed": 22.3661,
+      "fresh": [
+        "rules-corrupt",
+        "MatchLength-027-039",
+        "lifecycle-manual",
+        "lifecycle-preserve",
+        "delay-margin",
+        "delay-deadline",
+        "delay-progress"
+      ],
+      "reused": [],
+      "wall": 21.79
+    }
+  },
+  "cases": [
+    {
+      "assertionCounts": {
+        "MiaiIntegrationTests/testAuthenticatedGameModesAndMalformedConfig XCTUnwrap": 1
+      },
+      "hostElapsed": {
+        "double": 29.251,
+        "double-light": 8.706,
+        "schema": 15.464,
+        "schema-light": 2.411,
+        "single": 23.69,
+        "single-light": 8.215
+      },
+      "id": "rules-corrupt",
+      "mutantSHA256": "e39d74601ed2783ddd7f28ebb1ab4493a73c82100cfbabdf17c4e8af8e3fe054",
+      "pureAssertionCounts": {
+        "MiaiIntegrationTests/testAuthenticatedGameModesAndMalformedConfig XCTUnwrap": 1
+      },
+      "selected": [
+        "MiaiIntegrationTests/testAuthenticatedGameModesAndMalformedConfig"
+      ],
+      "test": "AuthenticatedGameModesAndMalformedConfig",
+      "trace": [
+        "cancelled,sent"
+      ]
+    },
+    {
+      "assertionCounts": {
+        "MiaiIntegrationTests/testAuthenticatedGameModesAndMalformedConfig XCTAssertFalse": 2
+      },
+      "hostElapsed": {
+        "double": 8.403,
+        "double-light": 8.704,
+        "schema": 11.229,
+        "schema-light": 2.315,
+        "single": 22.801,
+        "single-light": 8.501
+      },
+      "id": "MatchLength-027-039",
+      "mutantSHA256": "f04b2832565e19c0afeaf6e1435c16a7190b6a11a2b77bf7a6f82204468c3313",
+      "pureAssertionCounts": {
+        "MiaiIntegrationTests/testAuthenticatedGameModesAndMalformedConfig XCTAssertFalse": 2
+      },
+      "selected": [
+        "MiaiIntegrationTests/testAuthenticatedGameModesAndMalformedConfig"
+      ],
+      "test": "AuthenticatedGameModesAndMalformedConfig",
+      "trace": [
+        "cancelled,sent"
+      ]
+    },
+    {
+      "assertionCounts": {
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertEqual": 2,
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertNil": 1,
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertTrue": 1,
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTUnwrap": 1
+      },
+      "hostElapsed": {
+        "double": 8.912,
+        "double-light": 8.058,
+        "schema": 11.334,
+        "schema-light": 2.354,
+        "single": 17.746,
+        "single-light": 7.905
+      },
+      "id": "lifecycle-manual",
+      "mutantSHA256": "a0dae0e26d604581f5b0f8fb0785c8a6a73a5e3fa99127cf02e3022386d54402",
+      "pureAssertionCounts": {
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertEqual": 2,
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertNil": 1,
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertTrue": 1,
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTUnwrap": 1,
+        "ClockTests/testCountdownTransitions XCTAssertEqual": 2,
+        "ClockTests/testCountdownTransitions XCTAssertTrue": 1
+      },
+      "selected": [
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation",
+        "ClockTests/testCountdownTransitions"
+      ],
+      "test": "AutoPlayEngineTests/ManualAttemptDoesNotClaimAutomaticCancellation",
+      "trace": [
+        "sent,sent"
+      ]
+    },
+    {
+      "assertionCounts": {
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertEqual": 1,
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertFalse": 1
+      },
+      "hostElapsed": {
+        "double": 19.927,
+        "double-light": 8.121,
+        "schema": 10.242,
+        "schema-light": 2.276,
+        "single": 14.751,
+        "single-light": 8.107
+      },
+      "id": "lifecycle-preserve",
+      "mutantSHA256": "bb5df42ba84a003df44d07926ff599dd787aaebd21427a89118135ca7b73b7ae",
+      "pureAssertionCounts": {
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertEqual": 1,
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation XCTAssertFalse": 1
+      },
+      "selected": [
+        "AutoPlayEngineTests/testManualAttemptDoesNotClaimAutomaticCancellation",
+        "ClockTests/testCountdownTransitions"
+      ],
+      "test": "AutoPlayEngineTests/ManualAttemptDoesNotClaimAutomaticCancellation",
+      "trace": [
+        "cancelled,sent"
+      ]
+    },
+    {
+      "assertionCounts": {
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqual": 4,
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqualWithAccuracy": 2
+      },
+      "hostElapsed": {
+        "double": 15.005,
+        "double-light": 8.096,
+        "schema": 9.327,
+        "schema-light": 2.419,
+        "single": 14.869,
+        "single-light": 8.015
+      },
+      "id": "delay-margin",
+      "mutantSHA256": "516717205f39d491c2487682df7d426d78472de21b1957655f13d54395e7081d",
+      "pureAssertionCounts": {
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqual": 4,
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqualWithAccuracy": 2,
+        "ClockTests/testCountdownTransitions XCTAssertEqual": 4,
+        "ClockTests/testCountdownTransitions XCTAssertEqualWithAccuracy": 2,
+        "ClockTests/testCountdownTransitions XCTAssertLessThan": 2
+      },
+      "selected": [
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline",
+        "ClockTests/testCountdownTransitions"
+      ],
+      "test": "AutoPlayEngineTests/CountdownPolicyUsesAnimationAgeAndDeadline",
+      "trace": [
+        "cancelled,sent"
+      ]
+    },
+    {
+      "assertionCounts": {
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqual": 1,
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqualWithAccuracy": 6
+      },
+      "hostElapsed": {
+        "double": 16.324,
+        "double-light": 8.168,
+        "schema": 9.689,
+        "schema-light": 2.366,
+        "single": 23.143,
+        "single-light": 7.862
+      },
+      "id": "delay-deadline",
+      "mutantSHA256": "31c7c570969d5b0e7dc463d80d2c1313e704c17a159333eac4b2557cedfaef6a",
+      "pureAssertionCounts": {
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqual": 1,
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqualWithAccuracy": 6,
+        "ClockTests/testCountdownTransitions XCTAssertEqual": 4,
+        "ClockTests/testCountdownTransitions XCTAssertLessThan": 2
+      },
+      "selected": [
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline",
+        "ClockTests/testCountdownTransitions"
+      ],
+      "test": "AutoPlayEngineTests/CountdownPolicyUsesAnimationAgeAndDeadline",
+      "trace": [
+        "cancelled,sent"
+      ]
+    },
+    {
+      "assertionCounts": {
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqualWithAccuracy": 6
+      },
+      "hostElapsed": {
+        "double": 15.366,
+        "double-light": 7.91,
+        "schema": 9.401,
+        "schema-light": 2.363,
+        "single": 23.281,
+        "single-light": 7.961
+      },
+      "id": "delay-progress",
+      "mutantSHA256": "625fb3933a9d4c69f132c3668e93f87df1a207b040a41e7ca0458fb16595960c",
+      "pureAssertionCounts": {
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline XCTAssertEqualWithAccuracy": 6,
+        "ClockTests/testCountdownTransitions XCTAssertEqual": 2
+      },
+      "selected": [
+        "AutoPlayEngineTests/testCountdownPolicyUsesAnimationAgeAndDeadline",
+        "ClockTests/testCountdownTransitions"
+      ],
+      "test": "AutoPlayEngineTests/CountdownPolicyUsesAnimationAgeAndDeadline",
+      "trace": [
+        "cancelled,sent"
+      ]
+    }
+  ],
+  "coverageFallbacks": 5,
+  "host": {
+    "double": {
+      "editsWall": 70.8557,
+      "medianPerEdit": 15.366,
+      "overlap": true,
+      "sumSeconds": 113.188,
+      "wall": 146.443,
+      "withoutDiagnostics": false
+    },
+    "double-light": {
+      "editsWall": 34.8712,
+      "medianPerEdit": 8.121,
+      "overlap": true,
+      "sumSeconds": 57.763,
+      "wall": 110.4436,
+      "withoutDiagnostics": true
+    },
+    "schema": {
+      "compiled": 39.155,
+      "editsWall": 79.6525,
+      "medianPerEdit": 10.242,
+      "products": {
+        "Contents/MacOS/Naki": "43bf31d2d1aeccc2e243505b7c4c50fa4cde943e8994a5357c87ed70109ab4ed",
+        "Contents/MacOS/Naki.debug.dylib": "cfb2f34d2dbe0f5c0bf8003625b4a8f511f593df7e988677396d31d18aaf2206",
+        "Contents/MacOS/__preview.dylib": "dc8952fc0245a4c70277dbeb87ac55c8742a651d0e4c573c3404adaa1bedfe0f",
+        "Contents/PlugIns/NakiTests.xctest/Contents/MacOS/NakiTests": "784aa198545f83c12a63fbd422624dff97c10358aa7572a930e2d286fcde4055"
+      },
+      "program": "8bf3a1ebe1413336e2a68bd5de4cb659d3d470a1081ddc3b5a6729d191b3cedc",
+      "wall": 140.6635,
+      "withoutDiagnostics": false
+    },
+    "schema-light": {
+      "compiled": 41.747,
+      "editsWall": 19.5048,
+      "medianPerEdit": 2.363,
+      "products": {
+        "Contents/MacOS/Naki": "25bd127174f88478246c3a5c238bf672a794619b4311e1e5cd465cc1b2b22757",
+        "Contents/MacOS/Naki.debug.dylib": "ac20032da293532063592dcd667d0e84c73b751b67bacd21013cc4f280649843",
+        "Contents/MacOS/__preview.dylib": "dc8952fc0245a4c70277dbeb87ac55c8742a651d0e4c573c3404adaa1bedfe0f",
+        "Contents/PlugIns/NakiTests.xctest/Contents/MacOS/NakiTests": "58d38b349a34aa257513fdf8e4eede15a9a1b35f5552122a1406af40726366eb"
+      },
+      "program": "8bf3a1ebe1413336e2a68bd5de4cb659d3d470a1081ddc3b5a6729d191b3cedc",
+      "wall": 81.9529,
+      "withoutDiagnostics": true
+    },
+    "single": {
+      "editsWall": 144.5021,
+      "medianPerEdit": 22.801,
+      "overlap": false,
+      "sumSeconds": 140.281,
+      "wall": 210.6897,
+      "withoutDiagnostics": false
+    },
+    "single-light": {
+      "editsWall": 59.6441,
+      "medianPerEdit": 8.015,
+      "overlap": false,
+      "sumSeconds": 56.566,
+      "wall": 126.7053,
+      "withoutDiagnostics": true
+    }
+  },
+  "priorManualReview": {
+    "manual": [
+      {
+        "current": [
+          "ReplayTools-198-094"
+        ],
+        "exactOperation": true,
+        "old": "ReplayTools-180-094",
+        "rationale": "Same names count fallback for a three-player recording",
+        "tests": "ExplicitReplaySeatAndSources"
+      },
+      {
+        "current": [
+          "MatchLength-033-028"
+        ],
+        "exactOperation": true,
+        "old": "MatchLength-029-036",
+        "rationale": "Wrong number of players now handled in conflicts",
+        "tests": "AuthenticatedGameModesAndMalformedConfig"
+      },
+      {
+        "current": [
+          "rules-direct",
+          "MatchLength-034-038"
+        ],
+        "exactOperation": false,
+        "old": "MatchLength-031-026",
+        "rationale": "An absent ranked entry allows a direct length when valid for this table",
+        "tests": "AuthenticatedGameModesAndMalformedConfig"
+      },
+      {
+        "current": [
+          "MatchLength-034-038",
+          "MatchLength-041-015"
+        ],
+        "exactOperation": false,
+        "old": "MatchLength-031-033",
+        "rationale": "Original OR has become separate optional-binding and conflict checks",
+        "tests": "AuthenticatedGameModesAndMalformedConfig"
+      },
+      {
+        "current": [
+          "MatchLength-034-038",
+          "mk-44f7ac08086a7c68"
+        ],
+        "exactOperation": false,
+        "old": "MatchLength-031-049",
+        "rationale": "A disagreement now returns a conflict instead of a nil length at the call site",
+        "tests": "AuthenticatedGameModesAndMalformedConfig"
+      },
+      {
+        "current": [
+          "rules-ranked"
+        ],
+        "exactOperation": true,
+        "old": "rules-ranked",
+        "rationale": "Same ranked lookup after conflict check",
+        "tests": "AuthenticatedGameModesAndMalformedConfig"
+      },
+      {
+        "current": [
+          "rules-direct"
+        ],
+        "exactOperation": true,
+        "old": "rules-direct",
+        "rationale": "Same direct lookup after conflict check",
+        "tests": "AuthenticatedGameModesAndMalformedConfig"
+      },
+      {
+        "current": [
+          "authentication-request"
+        ],
+        "exactOperation": true,
+        "old": "authentication-request",
+        "rationale": "Same game UUID at request parsing",
+        "tests": "BridgeRuleResetsAndReconnect"
+      },
+      {
+        "current": [
+          "reconnect-mode"
+        ],
+        "exactOperation": false,
+        "old": "reconnect-mode",
+        "rationale": "Read table mode from the retained rule object",
+        "tests": "BridgeRuleResetsAndReconnect"
+      },
+      {
+        "current": [
+          "reconnect-invalid"
+        ],
+        "exactOperation": false,
+        "old": "reconnect-invalid",
+        "rationale": "Malformed input clears prior rules even if no new mode can be decoded",
+        "tests": "BridgeRuleResetsAndReconnect"
+      },
+      {
+        "current": [
+          "reconnect-inherit"
+        ],
+        "exactOperation": false,
+        "old": "reconnect-inherit",
+        "rationale": "Missing rules retain the previous answer only for a resumed identity",
+        "tests": "BridgeRuleResetsAndReconnect"
+      },
+      {
+        "current": [
+          "reconnect-correction"
+        ],
+        "exactOperation": false,
+        "old": "reconnect-correction",
+        "rationale": "Replace old rules with reported rules",
+        "tests": "BridgeRuleResetsAndReconnect"
+      },
+      {
+        "current": [
+          "reconnect-clear"
+        ],
+        "exactOperation": false,
+        "old": "reconnect-clear",
+        "rationale": "Invalidate a temporary length when the repeated rules differ",
+        "tests": "BridgeRuleResetsAndReconnect"
+      },
+      {
+        "current": [
+          "reconnect-record"
+        ],
+        "exactOperation": false,
+        "old": "reconnect-record",
+        "rationale": "Persist the recovered effective value on the opening event",
+        "tests": "BridgeRuleResetsAndReconnect"
+      },
+      {
+        "current": [
+          "match-resync"
+        ],
+        "exactOperation": false,
+        "old": "match-resync",
+        "rationale": "Replay now forwards the last active offer",
+        "tests": "TemporaryLengthBelongsOnlyToLiveGame"
+      },
+      {
+        "current": [
+          "selection-save"
+        ],
+        "exactOperation": true,
+        "old": "selection-save",
+        "rationale": "Keep the same verify-before-save behavior",
+        "tests": "LibrarySelectionSeparationAndCancellation"
+      },
+      {
+        "current": [
+          "claim-mark",
+          "lifecycle-manual"
+        ],
+        "exactOperation": true,
+        "old": "claim-mark",
+        "rationale": "An automatic attempt still claims the sequence, a manual attempt must not",
+        "tests": "AutoPlayEngineTests/CountdownExpiresBeforeSendAndCannotRecallOrRetryAsFresh"
+      },
+      {
+        "current": [
+          "countdown-poll"
+        ],
+        "exactOperation": true,
+        "old": "countdown-poll",
+        "rationale": "Polling still checks cancellation before the new rebuilding gate",
+        "tests": "AutoPlayEngineTests/CountdownCancellationLocksOnlyThisOffer"
+      },
+      {
+        "current": [
+          "countdown-blocked"
+        ],
+        "exactOperation": true,
+        "old": "countdown-blocked",
+        "rationale": "Immediate evaluation still checks cancellation before the rebuilding gate",
+        "tests": "AutoPlayEngineTests/CountdownCancellationLocksOnlyThisOffer"
+      },
+      {
+        "current": [
+          "review-preflight",
+          "snapshot-reader"
+        ],
+        "exactOperation": true,
+        "old": "review-preflight",
+        "rationale": "Preserve validation and route only unsupported snapshots to host checks",
+        "tests": "ReviewLoaderFailureCancelAndReuse"
+      }
+    ],
+    "matched": 358,
+    "old": "644bfc6cde118c7e9912c8d7e04bb83529696774d3e448cdc9a121a30a927dbd",
+    "release": false
+  },
+  "pure": {
+    "cacheCold": 1.1416,
+    "cacheHot": 0.0096,
+    "cacheHotTotal": 1.2046,
+    "cacheResume": 0.8817,
+    "compiled": 17.6447,
+    "coverage": 0.7101,
+    "fingerprint": 1.6196,
+    "fullCases": 28,
+    "literal": 17.97,
+    "literalTotal": 37.8718,
+    "selected": 1.0027,
+    "selectedCases": 12,
+    "wallClock": 6.0549,
+    "warm": 1.1854,
+    "workers": {
+      "1": {
+        "median": 1.0747,
+        "rounds": [
+          1.1089,
+          0.9169,
+          1.0747
+        ],
+        "wall": 3.4524
+      },
+      "2": {
+        "median": 0.6203,
+        "rounds": [
+          0.5679,
+          0.6203,
+          0.6763
+        ],
+        "wall": 2.2636
+      }
+    }
+  },
+  "release": false,
+  "relocation": {
+    "current": {
+      "build": 5.234,
+      "check": 3.2321,
+      "counts": {
+        "matched": 562
+      },
+      "current": 562,
+      "groups": 55,
+      "manifest": "843ab29d13e3ccfd075690eae19f4ed66cf7d48a9853742c5d9ce2d8572a1259",
+      "old": 562
+    },
+    "old": {
+      "build": 4.959,
+      "check": 1.4225,
+      "counts": {
+        "matched": 179,
+        "review": 5
+      },
+      "current": 562,
+      "groups": 22,
+      "manifest": "d7306594be1fbaeb21d63a079227fa3ebdf2d5cbec5c0d74aea5b855d44ec2c7",
+      "old": 184
+    },
+    "published": {
+      "build": 4.854,
+      "check": 3.9263,
+      "counts": {
+        "matched": 358,
+        "review": 20
+      },
+      "current": 562,
+      "groups": 35,
+      "manifest": "c60a7f76c98146210f4eca73e50fe6690d6210a7cb564e0682c32d20fff07410",
+      "old": 378
+    }
+  },
+  "schemaBuild": 16.022,
+  "source": {
+    "app": {
+      "commit": "6309c586ba71373eab4e2449d15d539fa9aa4ea1",
+      "dirty": false,
+      "fileCount": 444,
+      "sha256": "540ece89ebdac9520c0238a325d923547b27e64f7dce34eaa2c2af9ea5c0a23c"
+    },
+    "sdk": {
+      "commit": "c79a9b8759a89465694ff7fabb92460211e53cd7",
+      "dirty": false,
+      "fileCount": 90,
+      "sha256": "694344e51c0472a5a39ca36b92ff014d98bec7bc88e5773f57d78c9215e3de97"
+    }
+  },
+  "toolchain": {
+    "arch": "arm64",
+    "os": "26A434",
+    "sdk": "26A425",
+    "swift": "swift-driver version: 1.168.6 Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0",
+    "tools": {
+      "llvm-cov": "cc27d61271715567d915158a5b7792a9deef6d15476e42bdc79028548f9cdb49",
+      "swiftc": "84b410d8143298f90ab0b721d488dab90e2fdbf23577ae6186162832a1155cb7",
+      "xctest": "1d83a0e126c642bad2fa9bf42c30354eb2744b1eb16f27ff446d517766da543f"
+    },
+    "xcode": "Xcode 27.0\nBuild version 27A266a"
+  },
+  "units": "seconds"
+}
