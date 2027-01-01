@@ -34,6 +34,7 @@ protocol NakiMCPContext: MCPContext {
     /// 送出一筆 Liqi 請求，可選擇等待對應 msgId 的 RESPONSE
     /// - Parameter awaitResponseMs: 等待毫秒；<= 0 表示射後不理
     func sendLiqi(_ spec: LiqiRequestSpec, awaitResponseMs: Int) async -> LiqiToolSendOutcome
+    func passAccepted(_ sequence: UInt64)
 
     /// 統一匹配排隊（現行段位場入口；`match_sid` 是字串）
     func startUnifiedMatch(matchSid: String,
@@ -165,6 +166,8 @@ final class DefaultNakiMCPContext: NakiMCPContext {
         dependencies.triggerAutoPlay()
     }
 
+    func passAccepted(_ sequence: UInt64) { dependencies.passAccepted(sequence) }
+
     func sendLiqi(_ spec: LiqiRequestSpec, awaitResponseMs: Int) async -> LiqiToolSendOutcome {
         await dependencies.sendAction(spec, awaitResponseMs: awaitResponseMs)
     }
@@ -211,8 +214,15 @@ extension NakiMCPContext {
             return .unavailable("operation_not_offered")
         }
         let outcome = await sendLiqi(spec, awaitResponseMs: awaitResponseMs)
-        let accepted = outcome.sent?.success == true && outcome.response.map(LiqiToolResult.serverAccepted) == true
-        store.finishAttempt(attempt, accepted: accepted)
+        guard let sent = outcome.sent, sent.success, let response = outcome.response,
+              response.msgId == Int(sent.msgId), response.method == spec.method,
+              LiqiToolResult.serverAccepted(response) else {
+            store.finishAttempt(attempt, accepted: false)
+            return outcome
+        }
+        if store.finishAttempt(attempt, accepted: true), spec.gameInput?.cancel == true {
+            passAccepted(snapshot.sequence)
+        }
         return outcome
     }
 }

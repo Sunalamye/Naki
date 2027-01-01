@@ -578,6 +578,23 @@ nonisolated final class LiqiOperationStore: @unchecked Sendable {
                       source: source)
     }
 
+    /// The UI must see one atomic observation of the last offer and its acknowledgment.
+    func isLatestHandled(_ sequence: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshot?.sequence == sequence && sequence <= handledSequence
+    }
+
+    /// A client-side pass has no following broadcast. Expire exactly its offer
+    /// and notify the sidebar only if the acknowledgment actually won.
+    func acceptManualPass(_ sequence: UInt64) -> Bool {
+        lock.lock()
+        defer { unlockAfterUpdate() }
+        guard snapshot?.sequence == sequence, sequence > handledSequence else { return false }
+        handledSequence = sequence
+        return true
+    }
+
     /// 標記某序號之前（含）的快照已處理
     func markHandled(_ sequence: UInt64) {
         lock.lock()

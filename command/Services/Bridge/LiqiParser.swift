@@ -87,7 +87,12 @@ class LiqiParser {
         let method: String
         let gameUUID: String?
         let matchID: UUID?
+        let passSequence: UInt64?
+        // A response has no method. An overlapping key remains ambiguous
+        // until every outstanding reply has arrived, including any later reuse.
+        var ambiguousReplies: Int?
     }
+    private(set) var acceptedPass: UInt64?
     private var pendingRequests: [PendingKey: PendingRequest] = [:]
 
     /// 僅供橋接器比對本次 authGame 回覆。不把對局識別碼加進回覆、MJAI 或錄影。
@@ -111,6 +116,7 @@ class LiqiParser {
         pendingRequests.removeAll()
         ObservedMatchSids.shared.cancelAwaitingGameKind()
         matchedGameUUID = nil
+        acceptedPass = nil
         unmatchedResponseCount = 0
         faults.removeAll()
         lastEnvelopeFailure = nil
@@ -142,9 +148,10 @@ class LiqiParser {
     /// 解析雀魂消息
     /// - Parameter data: 原始二進制消息
     /// - Returns: 解析後的消息字典，包含 type, method, data 等字段
-    func parse(_ data: Data, socketId: Int = 0) -> [String: Any]? {
+    func parse(_ data: Data, socketId: Int = 0, offer: LiqiOperationSnapshot? = nil) -> [String: Any]? {
         // 每則訊息各自結帳：呼叫端讀到的 faults 只屬於剛剛那一則
         matchedGameUUID = nil
+        acceptedPass = nil
         faults.removeAll()
         lastEnvelopeFailure = nil
 
@@ -169,7 +176,7 @@ class LiqiParser {
             return parseRequest(msgId: Int(envelope.msgId ?? 0),
                                 method: envelope.method ?? "",
                                 payload: envelope.payload,
-                                socketId: socketId)
+                                socketId: socketId, offer: offer)
 
         case .response:
             return parseResponse(msgId: Int(envelope.msgId ?? 0), payload: envelope.payload, socketId: socketId)
@@ -207,8 +214,38 @@ class LiqiParser {
             || (LiqiMsgIdAllocator.pluginRangeStart...LiqiMsgIdAllocator.pluginRangeEnd).contains(id)
     }
 
-    private func parseRequest(msgId: Int, method: String, payload: Data, socketId: Int) -> [String: Any]? {
+    // Bind the client's manual pass to the offer at request time. Naki's own
+    // senders bind their attempt before dispatch and process their own reply.
+    private func passSequence(_ offer: LiqiOperationSnapshot?, method: String, payload: Data,
+                              msgId: Int, socketId: Int) -> UInt64? {
+        guard let offer, method == offer.passChannel.method,
+              !Self.isNakiSent(msgId: msgId, socketId: socketId),
+              offer.permitsManualAction(LiqiRequestBuilder.cancel(channel: offer.passChannel)) else { return nil }
+        let cancelField = offer.passChannel == .chiPengGang ? 3 : 4
+        var valid = true
+        let fields = decodeProtobufBlocks(payload, keepFixed: true) { _ in valid = false }
+        let flags = fields.filter { $0.fieldId == cancelField }
+        let types = fields.filter { $0.fieldId == 1 }
+        guard valid, flags.count == 1, let flag = flags.first, flag.wireType == 0,
+              parseVarint(flag.data, offset: 0)?.value == 1, types.count <= 1,
+              types.allSatisfy({ $0.wireType == 0 && parseVarint($0.data, offset: 0)?.value == 0 })
+        else { return nil }
+        return offer.sequence
+    }
+
+    private func parseRequest(msgId: Int, method: String, payload: Data, socketId: Int,
+                              offer: LiqiOperationSnapshot?) -> [String: Any]? {
         liqiLog("[LiqiParser] parseRequest msgId=\(msgId), method: \(method)")
+
+        let key = PendingKey(socketId: socketId, msgId: msgId)
+        if var previous = pendingRequests[key] {
+            previous.ambiguousReplies = (previous.ambiguousReplies ?? 1) + 1
+            pendingRequests[key] = previous
+            if let id = previous.matchID { ObservedMatchSids.shared.matchReplied(id, accepted: false) }
+            var duplicate: [String: Any] = ["id": msgId, "type": "request", "method": method]
+            duplicate["data"] = parseInnerMessage(methodName: method, data: payload)
+            return duplicate
+        }
 
         // 在送出時決定來源，回應時登記可能已被領走。插件區段不參與學習。
         var matchID: UUID?
@@ -232,7 +269,8 @@ class LiqiParser {
         let parsedData = parseInnerMessage(methodName: method, data: payload)
         result["data"] = parsedData
         let uuid = method == LiqiSideEffectMethods.authGame ? parsedData?["gameUuid"] as? String : nil
-        pendingRequests[PendingKey(socketId: socketId, msgId: msgId)] = PendingRequest(method: method, gameUUID: uuid, matchID: matchID)
+        let pass = passSequence(offer, method: method, payload: payload, msgId: msgId, socketId: socketId)
+        pendingRequests[key] = PendingRequest(method: method, gameUUID: uuid, matchID: matchID, passSequence: pass)
         return result
     }
 
@@ -240,7 +278,8 @@ class LiqiParser {
         liqiLog("[LiqiParser] parseResponse socket=\(socketId) msgId=\(msgId), pending=\(pendingRequests.keys.map { "\($0.socketId):\($0.msgId)" }.sorted())")
 
         // RESPONSE 的 envelope 不帶方法名，只能靠 msgId 對回 REQUEST；對不上就沒得解。
-        guard let request = pendingRequests.removeValue(forKey: PendingKey(socketId: socketId, msgId: msgId)) else {
+        let key = PendingKey(socketId: socketId, msgId: msgId)
+        guard var request = pendingRequests.removeValue(forKey: key) else {
             liqiLog("[LiqiParser] parseResponse: no pending request for msgId=\(msgId)"
                     + "，payload \(payload.count) bytes")
             // 重連後在途的回應可能成串到達：info 只報首次與 2 的冪次，fault 只記首次，避免洗版 /logs 與 recent
@@ -253,6 +292,14 @@ class LiqiParser {
                 recordFault(site: "LiqiParser.unmatchedResponse",
                             byteCount: payload.count,
                             reason: "RESPONSE msgId=\(msgId) 沒有對應的 REQUEST → 這則回應不解析")
+            }
+            return nil
+        }
+
+        if let count = request.ambiguousReplies {
+            if count > 1 {
+                request.ambiguousReplies = count - 1
+                pendingRequests[key] = request
             }
             return nil
         }
@@ -270,11 +317,13 @@ class LiqiParser {
             result["data"] = parsedData
         }
 
-        if let id = request.matchID {
+        if request.matchID != nil || request.passSequence != nil {
             let record = LiqiResponseRecord(msgId: msgId, method: methodName,
                                             fields: result["data"] as? [String: Any] ?? [:], receivedAt: Date())
-            // 空 Error、code 0 與沒有錯誤欄位都代表沒有拒絕。
-            ObservedMatchSids.shared.matchReplied(id, accepted: !record.hasError)
+            if let id = request.matchID {
+                ObservedMatchSids.shared.matchReplied(id, accepted: !record.hasError)
+            }
+            if !record.hasError { acceptedPass = request.passSequence }
         }
 
         return result

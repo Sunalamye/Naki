@@ -61,6 +61,20 @@ final class LiqiParserLearningTests: XCTestCase {
 
         ObservedMatchSids.shared.gameDidStart(is3P: true)
         XCTAssertNil(ObservedMatchSids.shared.observations[0].is3P)
+
+        // An overlapping identifier provides no trustworthy association to a later game.
+        let outgoing = Data(LiqiEncoder.encodeRequest(method: start.method, payload: start.payload, msgId: 144))
+        let reply = Data(LiqiEncoder.encodeEnvelope(type: .response, msgId: 144, method: "", payload: []))
+        XCTAssertNotNil(parser.parse(outgoing))
+        XCTAssertNotNil(parser.parse(outgoing))
+        XCTAssertNil(parser.parse(reply))
+        XCTAssertNil(parser.parse(reply))
+        ObservedMatchSids.shared.gameDidStart(is3P: true)
+        XCTAssertNil(ObservedMatchSids.shared.observations[0].is3P)
+        XCTAssertNotNil(parser.parse(outgoing))
+        XCTAssertNotNil(parser.parse(reply))
+        ObservedMatchSids.shared.gameDidStart(is3P: true)
+        XCTAssertEqual(ObservedMatchSids.shared.observations[0].is3P, true)
     }
 
     func testGameSentStartUnifiedMatchSuccessResponseKeepsAwaitingGameKind() async {

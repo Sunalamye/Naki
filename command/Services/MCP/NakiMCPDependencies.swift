@@ -47,6 +47,9 @@ struct NakiMCPDependencies {
   /// 送出 Liqi REQUEST（動作類與大廳類工具的共同出口）
   let sendAction: SendActionAction
 
+  /// A server-accepted pass may have no following MJAI event.
+  var passAccepted: (UInt64) -> Void = { _ in }
+
   /// 統一匹配排隊 / 取消（現行 `startUnifiedMatch` 路徑）
   let startUnifiedMatch: StartUnifiedMatchAction
   let cancelUnifiedMatch: CancelUnifiedMatchAction

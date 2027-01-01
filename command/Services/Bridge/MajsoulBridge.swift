@@ -159,6 +159,7 @@ class MajsoulBridge {
 
     /// 局首已到但牌況無法建立。只通知局間控制，不產生能進入錄影或模型的假 MJAI。
     var onBlockedRoundStart: (() -> Void)?
+    var onPassAccepted: ((UInt64) -> Void)?
 
     // MARK: - Public Methods
 
@@ -220,7 +221,8 @@ class MajsoulBridge {
 
     /// 解析雀魂消息並返回原始解析結果（用於調試和請求跟蹤）
     func observeOutgoing(_ data: Data, socketId: Int = 0) -> [String: Any]? {
-        let parsed = liqiParser.parse(data, socketId: socketId)
+        let offer = operations.pending
+        let parsed = liqiParser.parse(data, socketId: socketId, offer: offer?.seat == seat ? offer : nil)
         lastParsed = parsed
         drainParserFaults()
         return parsed
@@ -324,6 +326,9 @@ class MajsoulBridge {
         // Unity 時代唯一能看到「自送請求的回應」與「表情廣播」的地方：
         // 這兩類訊息轉不成 MJAI 事件，若不在這裡接住就會被 convertToMJAI 丟掉。
         LiqiResponseStore.shared.capture(parsed)
+        if let sequence = liqiParser.acceptedPass, operations.acceptManualPass(sequence) {
+            onPassAccepted?(sequence)
+        }
 
         return convertToMJAI(parsed)
     }

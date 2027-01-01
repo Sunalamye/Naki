@@ -355,6 +355,7 @@ final class NakiRuntime {
             captureScreenshot: CaptureScreenshotAction(),
             settingsWindow: SettingsWindowAction(),
             sendAction: send,
+            passAccepted: { [weak coordinator] sequence in coordinator?.passAccepted(sequence) },
             startUnifiedMatch: StartUnifiedMatchAction(send: send),
             cancelUnifiedMatch: CancelUnifiedMatchAction(send: send),
             // 統一走主自動打牌路徑：推薦 → gate → resolver → LiqiActionSender，

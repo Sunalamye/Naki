@@ -87,6 +87,9 @@ final class NakiWebCoordinator {
             await self?.handleMJAIEvent(event)
         }
         self.intake = intake
+        websocketHandler.majsoulBridge.onPassAccepted = { [weak self] sequence in
+            self?.passAccepted(sequence)
+        }
         websocketHandler.majsoulBridge.onBlockedRoundStart = { [weak self, weak intake] in
             intake?.afterPendingEvents { [weak self] in
                 guard let self, self.eventStream.isGameInProgress else { return }
@@ -119,6 +122,15 @@ final class NakiWebCoordinator {
         } else {
             deleteBot()
         }
+    }
+
+    // A successful pass can be the last event until another player acts.
+    func passAccepted(_ sequence: UInt64) {
+        guard bot.passAccepted(sequence) else { return }
+        store.apply(controller: bot)
+        if store.autoPlayCountdown?.sequence == sequence { store.autoPlayCountdown = nil }
+        store.autoPlayStall = nil
+        observer?.botDidRespond()
     }
 
     // MARK: - Bot 生命週期

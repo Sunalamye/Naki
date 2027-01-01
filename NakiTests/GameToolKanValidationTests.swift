@@ -17,11 +17,12 @@ final class GameToolKanValidationTests: XCTestCase {
         return context(action: send)
     }
 
-    private func context(action: SendActionAction, settings: SettingsStore = .init()) -> DefaultNakiMCPContext {
+    private func context(action: SendActionAction, settings: SettingsStore = .init(),
+                         passAccepted: @escaping (UInt64) -> Void = { _ in }) -> DefaultNakiMCPContext {
         DefaultNakiMCPContext(dependencies: NakiMCPDependencies(
             store: GameStore(), ui: UIState(), settings: settings,
             executeJavaScript: .unavailable, captureScreenshot: .unavailable,
-            sendAction: action,
+            sendAction: action, passAccepted: passAccepted,
             startUnifiedMatch: StartUnifiedMatchAction(send: action),
             cancelUnifiedMatch: CancelUnifiedMatchAction(send: action),
             triggerAutoPlay: .unavailable, setAntiIdle: .unavailable,
@@ -105,10 +106,9 @@ extension GameToolKanValidationTests {
             let engine = AutoPlayEngine(store: store, sender: sender, timing: timing, context: {
                 .init(mode: path == "fullAuto" ? .fullAuto : .auto, recommendations: rows, seat: 0, recommendationsOplistSequence: snapshot.sequence)
             })
-            let scheduled = Task { await engine.runCycle() }
-            defer { scheduled.cancel(); engine.stop() }
-            let limit = ProcessInfo.processInfo.systemUptime + 1
-            while engine.state == .idle && ProcessInfo.processInfo.systemUptime < limit { await Task.yield() }
+            defer { engine.stop() }
+            let scheduled = try await startDecision(engine) { await engine.runCycle() }
+            defer { scheduled.cancel() }
             guard case .waiting = engine.state else { XCTFail("automatic attempt must be waiting before manual action"); return }
             let args: [String:Any] = ["action":"discard","tile":"5p","awaitResponseMs":path == "noReply" ? 0 : 100,"timeout":2]
             let raw: Any
@@ -385,5 +385,86 @@ extension GameToolKanValidationTests {
         XCTAssertEqual(sends, 1)
         XCTAssertEqual(store.pending?.sequence, offer.sequence)
         XCTAssertNotNil(store.beginAttempt(offer.sequence))
+    }
+}
+extension GameToolKanValidationTests {
+    func testFailedManualRequestsLeaveVisibleCountdownCancellable() async throws {
+        let store = LiqiOperationStore.shared
+        store.reset()
+        defer { store.reset() }
+        var manualSends = 0
+        let manual = context { manualSends += 1 }
+        let sender = LiqiActionSender()
+        var automaticSends = 0
+        sender.sendHandler = { _ in
+            automaticSends += 1
+            return .init(success: true, detail: "test transport")
+        }
+        var timing = AutoPlayEngine.Timing()
+        timing.actionDelay = { _, _, _ in 0 }
+        timing.waitPolicy = .init(animationAllowance: 0, cancellationWindow: 0.25)
+        timing.actionAwaitResponseMs = 0
+        let engine = AutoPlayEngine(store: store, sender: sender, timing: timing,
+                                    context: { .init(mode: .auto, seat: 0) })
+        defer { engine.stop() }
+        for valid in [false, true] {
+            let offer = store.record(seat: 0, operations: [.init(type: .tsumo)], timeFixed: 60_000,
+                                     contextTile: "5p", source: "ActionDealTile")
+            let task = try await startDecision(engine) { await engine.runCycle(now: offer.capturedAt) }
+            defer { task.cancel() }
+            let timer = try XCTUnwrap(engine.countdown)
+            let request = valid ? LiqiRequestBuilder.tsumo() : LiqiRequestBuilder.ron()
+            let result = await manual.sendGameAction(request, for: offer, awaitResponseMs: 0)
+            XCTAssertEqual(result.unavailableReason, valid ? "test_spy" : "operation_not_offered")
+            XCTAssertEqual(manualSends, valid ? 1 : 0)
+            XCTAssertEqual(store.automaticState(offer.sequence), .available)
+            XCTAssertTrue(engine.cancelCountdown(timer.id))
+            let cycle = await task.value
+            XCTAssertEqual(cycle.outcome, .notSent(reason: "cancelled"))
+            XCTAssertEqual(store.automaticState(offer.sequence), .cancelled)
+            XCTAssertEqual(automaticSends, 0)
+        }
+        store.record(seat: 0, operations: [.init(type: .tsumo)], timeFixed: 60_000, contextTile: "5p")
+        let next = await engine.runCycle()
+        XCTAssertEqual(next.outcome, .sent(action: .hora, tile: "5p", attempts: 1))
+        XCTAssertEqual(automaticSends, 1)
+    }
+}
+extension GameToolKanValidationTests {
+    func testManualMCPPassNotifiesOnlyForConfirmedCurrentOffer() async throws {
+        let store = LiqiOperationStore.shared
+        store.reset()
+        defer { store.reset() }
+        for path in ["accepted", "rejected", "noReply", "failedSend", "replaced", "wrongID", "wrongMethod", "discard"] {
+            let skip = path != "discard"
+            let offer = store.record(seat: 0, operations: [.init(type: skip ? .pon : .discard)])
+            XCTAssertTrue(store.cancelAutomatic(offer.sequence))
+            let spec = skip ? LiqiRequestBuilder.cancel(channel: .chiPengGang) :
+                LiqiRequestBuilder.discard(tile: "1p", moqie: false)
+            var notices: [UInt64] = []
+            let sender = SendActionAction(stub: { request, _ in
+                if path == "replaced" { store.record(seat: 0, operations: [.init(type: .pon)]) }
+                let sent = LiqiSendResult(method: request.method, msgId: 60002, byteCount: 25,
+                                          success: path != "failedSend", detail: nil)
+                let record = LiqiResponseRecord(msgId: path == "wrongID" ? 60003 : 60002,
+                    method: path == "wrongMethod" ? "other" : request.method,
+                    fields: path == "rejected" ? ["error": 17] : [:], receivedAt: Date())
+                return .init(sent: sent, response: path == "noReply" ? nil : record)
+            })
+            let ctx = context(action: sender, passAccepted: {
+                XCTAssertNil(store.pending, "Publish after consuming the original offer")
+                notices.append($0)
+            })
+            _ = await ctx.sendGameAction(spec, for: offer, awaitResponseMs: 100)
+            XCTAssertEqual(notices, path == "accepted" ? [offer.sequence] : [], path)
+            if path == "accepted" || !skip {
+                XCTAssertNil(store.pending, path)
+            } else if path == "replaced" {
+                XCTAssertEqual(store.pending?.sequence, offer.sequence + 1)
+            } else {
+                XCTAssertEqual(store.pending?.sequence, offer.sequence, path)
+                XCTAssertEqual(store.automaticState(offer.sequence), .cancelled)
+            }
+        }
     }
 }

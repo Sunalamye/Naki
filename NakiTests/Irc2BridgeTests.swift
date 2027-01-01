@@ -1331,7 +1331,7 @@ extension Irc2BridgeTests {
         XCTAssertEqual(batch.first?["kyoku"] as? Int, ju + 1)
         return batch
     }
-    private func probeDisk(_ before: ProbeEvents, _ after: ProbeEvents) throws -> ProbeEvents {
+    private func probeDisk(_ before: ProbeEvents, _ after: ProbeEvents, exportTo url: URL? = nil) throws -> ProbeEvents {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let recorder = GameRecorder(directory: folder)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1347,7 +1347,9 @@ extension Irc2BridgeTests {
         XCTAssertEqual(stream.eventCount, 0)
         let files = GameRecorder.recordedGames(in: folder)
         XCTAssertEqual(files.count, 1)
-        let loaded = try GameRecorder.load(folder.appendingPathComponent(XCTUnwrap(files.first)))
+        let file = try folder.appendingPathComponent(XCTUnwrap(files.first))
+        if let url { try FileManager.default.copyItem(at: file, to: url) }
+        let loaded = try GameRecorder.load(file)
         XCTAssertEqual(loaded.count, count)
         return loaded
     }
@@ -1435,7 +1437,22 @@ extension Irc2BridgeTests {
                 .int(field: 1, value: 2), .string(field: 2, value: "1z"), probeOffer([8])])))
             var after = draw + (bridge.parse(prototype("ActionHule", [])) ?? [])
             after.append(["type":"end_game"])
-            let loaded = try probeDisk(start + old, after)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let loaded = try probeDisk(start + old, after, exportTo: url)
+            let original = try Data(contentsOf: url)
+            do {
+                let bytes = try await LocalReview.read(url, viewer: nil)
+                XCTAssertEqual(bytes, original)
+            } catch {
+                XCTFail("Local reader rejected the recorder's \(n)-player snapshot with a pon: \(error)")
+            }
+            let review = LocalReview()
+            review.start(url: url, models: nil)
+            await review.waitUntilIdle()
+            XCTAssertTrue(review.complete)
+            XCTAssertFalse(review.failed)
+            XCTAssertEqual(try Data(contentsOf: url), original)
             XCTAssertNotNil(draw.first?[MJAIEventKey.oplistSequence])
             let keys = Set(loaded.flatMap { Array($0.keys) }.filter { $0.hasPrefix("__naki") || $0 == "is3P" })
             XCTAssertEqual(keys, [MJAIEventKey.fromSnapshot,
@@ -2058,5 +2075,141 @@ extension Irc2BridgeTests {
             XCTAssertFalse(stale)
             XCTAssertTrue(current)
         }
+    }
+}
+extension Irc2BridgeTests {
+    func testManualPassRequiresExactLiveRequestAndSuccessfulReply() throws {
+        let store = LiqiOperationStore()
+        let bridge = MajsoulBridge(faultState: LiqiParseFaultState(), operations: store)
+        _ = try XCTUnwrap(authenticate(bridge, sanma: false))
+        func offer(_ kind: LiqiOperationType = .pon, seat: Int = 2) -> LiqiOperationSnapshot {
+            store.record(seat: seat, operations: [.init(type: kind)],
+                         source: kind == .ankan || kind == .discard ? "ActionDealTile" : "ActionDiscardTile")
+        }
+        func send(_ spec: LiqiRequestSpec, fields: [LiqiField]? = nil, socket: Int = 4, id: UInt16 = 144) {
+            let frame = Data(LiqiEncoder.encodeRequest(method: spec.method, fields: fields ?? spec.fields, msgId: id))
+            XCTAssertEqual(bridge.observeOutgoing(frame, socketId: socket)?["type"] as? String, "request")
+        }
+        func reply(_ fields: [LiqiField] = [], socket: Int = 4, id: UInt16 = 144) {
+            XCTAssertNil(bridge.parse(response(msgId: id, fields: fields), socketId: socket))
+        }
+        for kind: LiqiOperationType in [.pon, .ron, .ankan] {
+            let current = offer(kind)
+            XCTAssertTrue(store.cancelAutomatic(current.sequence))
+            let pass = LiqiRequestBuilder.cancel(channel: current.passChannel, timeuse: 12)
+            send(pass)
+            reply(socket: 9)
+            reply(id: 143)
+            XCTAssertEqual(store.pending?.sequence, current.sequence)
+            send(LiqiRequestBuilder.pon(index: 0), socket: 8)
+            reply(socket: 8)
+            XCTAssertEqual(store.pending?.sequence, current.sequence)
+            reply()
+            XCTAssertNil(store.pending, "Manual pass has no subsequent action event")
+            XCTAssertEqual(store.automaticState(current.sequence), .expired)
+            XCTAssertEqual(store.latest?.sequence, current.sequence)
+        }
+        let pass = LiqiRequestBuilder.cancel(channel: .chiPengGang)
+        for fields: [LiqiField] in [[.message(field: 1, fields: [.int(field: 1, value: 17)])],
+                                    [.int(field: 1, value: 0)], [.bytes(field: 1, value: [0x80])]] {
+            let current = offer()
+            send(pass)
+            reply(fields)
+            reply()
+            XCTAssertEqual(store.pending?.sequence, current.sequence)
+        }
+        for fields: [LiqiField] in [[], [.int(field: 3, value: 0)], [.int(field: 3, value: 2)],
+                                    [.int(field: 1, value: 3), .int(field: 3, value: 1)],
+                                    [.int(field: 3, value: 1), .int(field: 3, value: 1)],
+                                    [.string(field: 3, value: "1")]] {
+            let current = offer()
+            send(pass, fields: fields)
+            reply()
+            XCTAssertEqual(store.pending?.sequence, current.sequence)
+        }
+        for current in [offer(seat: 1)] {
+            send(pass)
+            reply()
+            XCTAssertEqual(store.pending?.sequence, current.sequence)
+        }
+        // Explicit protobuf defaults are legal. Fixed-width or repeated fields are not.
+        _ = offer()
+        send(pass, fields: [.int(field: 1, value: 0), .int(field: 3, value: 1)])
+        reply()
+        XCTAssertNil(store.pending, "A pass can carry an explicit operation type of zero")
+        for field: UInt8 in [0x0d, 0x1d] {
+            let snapshot = offer()
+            let fixed = Data(LiqiEncoder.encodeEnvelope(type: .request, msgId: 144, method: pass.method,
+                payload: [field, 0, 0, 0, 0] + LiqiEncoder.encodeFields([.int(field: 3, value: 1)])))
+            _ = bridge.observeOutgoing(fixed, socketId: 4)
+            reply()
+            XCTAssertEqual(store.pending?.sequence, snapshot.sequence)
+        }
+        let same = offer()
+        send(pass)
+        send(pass)
+        reply()
+        reply()
+        XCTAssertEqual(store.pending?.sequence, same.sequence, "Ambiguous request identifiers cannot clear a pass")
+        // A third request reusing this key must not consume either previous response.
+        send(pass)
+        send(pass)
+        reply()
+        let following = offer()
+        send(pass)
+        reply()
+        XCTAssertEqual(store.pending?.sequence, following.sequence, "A late reply consumed the newer offer")
+        reply()
+        XCTAssertEqual(store.pending?.sequence, following.sequence)
+        send(pass)
+        reply()
+        XCTAssertNil(store.pending, "A fresh request is valid after draining all ambiguous replies")
+        let another = offer()
+        let truncated = Data(LiqiEncoder.encodeEnvelope(type: .request, msgId: 144, method: pass.method,
+            payload: LiqiEncoder.encodeFields([.int(field: 3, value: 1)]) + [0x80]))
+        _ = bridge.observeOutgoing(truncated, socketId: 4)
+        reply()
+        XCTAssertEqual(store.pending?.sequence, another.sequence)
+        send(pass, id: LiqiMsgIdAllocator.pluginRangeStart)
+        reply(id: LiqiMsgIdAllocator.pluginRangeStart)
+        XCTAssertEqual(store.pending?.sequence, another.sequence)
+        send(LiqiRequestBuilder.cancel(channel: .selfOperation))
+        reply()
+        XCTAssertEqual(store.pending?.sequence, another.sequence)
+        for fields: [LiqiField] in [
+            [.int(field: 1, value: 0), .int(field: 1, value: 0), .int(field: 3, value: 1)],
+            [.string(field: 1, value: "0"), .int(field: 3, value: 1)]
+        ] {
+            send(pass, fields: fields)
+            reply()
+            XCTAssertEqual(store.pending?.sequence, another.sequence)
+        }
+        send(pass)
+        reply([.message(field: 1, fields: []), .message(field: 1, fields: [])])
+        XCTAssertEqual(store.pending?.sequence, another.sequence)
+        send(pass)
+        let badReply = Data(LiqiEncoder.encodeEnvelope(type: .response, msgId: 144, method: "", payload: [0x80]))
+        _ = bridge.parse(badReply, socketId: 4)
+        XCTAssertEqual(store.pending?.sequence, another.sequence)
+        send(pass, fields: [.int(field: 1, value: 0), .int(field: 3, value: 1)])
+        reply()
+        XCTAssertNil(store.pending)
+        let own = offer(.discard)
+        send(LiqiRequestBuilder.cancel(channel: .selfOperation))
+        reply()
+        XCTAssertEqual(store.pending?.sequence, own.sequence)
+        _ = offer()
+        send(pass)
+        let newer = offer()
+        reply()
+        XCTAssertEqual(store.pending?.sequence, newer.sequence)
+        send(pass)
+        bridge.reset()
+        let reconnected = offer()
+        reply()
+        XCTAssertEqual(store.pending?.sequence, reconnected.sequence)
+        send(pass)
+        reply([.message(field: 1, fields: [])])
+        XCTAssertNil(store.pending)
     }
 }

@@ -367,6 +367,13 @@ final class NativeBotController {
         return response
     }
 
+    func passAccepted(_ sequence: UInt64) -> Bool {
+        guard operations.isLatestHandled(sequence) else { return false }
+        eventRevision &+= 1
+        clearDecision()
+        return true
+    }
+
     private func clearDecision() {
         lastRecommendations = []
         lastRecommendationsOplistSequence = nil
