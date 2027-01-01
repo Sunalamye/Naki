@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+from uuid import UUID
 
 import miai_mutations as m
 import resource_checks
@@ -73,6 +74,17 @@ def verify_ui(run, text, expected):
     run["cases"] = expected
 
 
+def verify_ui_suites(folder, count):
+    receipts = folder/"receipts"
+    params = json.loads((receipts/"test.isolation.json").read_bytes())
+    audit = json.loads((receipts/"test.clean.json").read_bytes())
+    reserved = "naki.tests.ui."+str(UUID(params["NAKI_TEST_RUN_ID"])).upper()
+    private = [n for n in audit["tracked"] if n.startswith("naki.tests.ui.") and n != reserved]
+    require(reserved in audit["tracked"] and len(set(private)) == len(private) == count and
+            all(n == "naki.tests.ui."+str(UUID(n.removeprefix("naki.tests.ui."))).upper() for n in private),
+            "Expected one isolated preference suite for each UI test")
+
+
 def test(out, filters, ui=False):
     target = "NakiUITests" if ui else "NakiTests"
     expected = expand(inventory(m.ROOT, target), filters)
@@ -93,6 +105,7 @@ def test(out, filters, ui=False):
         m.verify_inputs(folder, setup, deep=True)
         if ui:
             verify_ui(run, text, expected)
+            verify_ui_suites(out, len(expected))
         else:
             status = classify_host(run, text)
             keys = sorted(host_case(*token.split("/")) for token in expected)

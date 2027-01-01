@@ -56,6 +56,7 @@ def verify_target(folder, run, ui):
     seen = {"code": 0}
     if ui:
         qa.verify_ui(seen, raw, cases)
+        qa.verify_ui_suites(folder, len(cases))
     else:
         require(classify_host(seen, raw) == "survived" and
                 seen["cases"] == sorted(host_case(*case.split("/")) for case in cases), "Incomplete host tests")

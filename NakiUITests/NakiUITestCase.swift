@@ -7,33 +7,50 @@ import XCTest
 /// `/bot/status` 確認，不符就收掉 App；測試只動設定視窗與工具列，不碰遊戲頁面。
 class NakiUITestCase: XCTestCase {
 
-    private let suiteName = "naki.tests.ui." +
-        (ProcessInfo.processInfo.environment["NAKI_TEST_RUN_ID"].flatMap(UUID.init(uuidString:)) ?? UUID()).uuidString
+    // The app and the runner are different processes. A late cfprefsd write
+    // from one app launch must never seed the next test (e.g. English tabs).
+    private let suiteName = "naki.tests.ui." + UUID().uuidString
+    private var ownedSuite: UserDefaults?
+    private var launched = false
     let app = XCUIApplication()
 
     override func setUpWithError() throws {
         continueAfterFailure = false
         let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        suite.removePersistentDomain(forName: suiteName)
+        guard suite.persistentDomain(forName: suiteName)?.isEmpty != false else {
+            throw SetupError.existingSuite
+        }
+        let environment = ProcessInfo.processInfo.environment
+        if let journal = environment["NAKI_QA_DOMAINS"] {
+            let root = try XCTUnwrap(environment["CFFIXED_USER_HOME"])
+            let id = try XCTUnwrap(environment["NAKI_TEST_RUN_ID"].flatMap(UUID.init(uuidString:)))
+            let folder = URL(fileURLWithPath: root).appendingPathComponent("domains-" + id.uuidString)
+            guard folder.path == journal else { throw SetupError.invalidJournal }
+            try Data().write(to: folder.appendingPathComponent(suiteName), options: .withoutOverwriting)
+        }
+        ownedSuite = suite
         suite.set("關閉", forKey: "naki.autoPlayMode")
         suite.set(true, forKey: "PinMajsoulServer")
         suite.set("zh-Hant", forKey: "naki.appLanguage")
+        guard suite.synchronize() else { throw SetupError.preferenceWrite }
         app.launchEnvironment["NAKI_UI_TEST_DEFAULTS_SUITE"] = suiteName
-        let service = ProcessInfo.processInfo.environment["NAKI_UI_TEST_KEYCHAIN_SERVICE"]
+        let service = environment["NAKI_UI_TEST_KEYCHAIN_SERVICE"]
         app.launchEnvironment["NAKI_UI_TEST_KEYCHAIN_SERVICE"] = service?.hasPrefix("org.naki.miai.qa.") == true
             ? service : "org.naki.miai.qa." + UUID().uuidString
-        if let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] {
+        if let home = environment["CFFIXED_USER_HOME"] {
             app.launchEnvironment["CFFIXED_USER_HOME"] = home
         }
         // argument domain 疊在 suite 之上（`UserDefaults(suiteName:)` 也讀得到）：runner 寫不到 App 的 suite 時模式仍是「關閉」
         app.launchArguments += ["-naki.autoPlayMode", "關閉", "-PinMajsoulServer", "YES"]
     }
 
+    private enum SetupError: Error { case existingSuite, invalidJournal, preferenceWrite }
+
     override func tearDown() {
-        app.terminate()
-        let suite = UserDefaults(suiteName: suiteName)
-        suite?.removePersistentDomain(forName: suiteName)
-        suite?.synchronize()
+        if launched { app.terminate() }
+        ownedSuite?.removePersistentDomain(forName: suiteName)
+        ownedSuite?.synchronize()
+        ownedSuite = nil
         super.tearDown()
     }
 
@@ -57,6 +74,7 @@ class NakiUITestCase: XCTestCase {
             return
         }
         app.launch()
+        launched = true
         var mode: String?
         _ = eventually(20) {
             let status = try? json("GET", "/bot/status")
@@ -65,6 +83,7 @@ class NakiUITestCase: XCTestCase {
         }
         if mode != "關閉" {
             app.terminate()
+            launched = false
             XCTFail("自動打牌模式不是「關閉」（\(mode ?? "讀不到 /bot/status")），已收掉 App")
         }
     }

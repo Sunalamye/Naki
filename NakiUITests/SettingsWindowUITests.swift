@@ -7,6 +7,7 @@ final class SettingsWindowUITests: NakiUITestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         try launch()
+        XCTAssertEqual(try json("GET", "/debug/ui")["language"] as? String, "zh-Hant")
     }
 
     private func post(_ body: String) throws -> [String: Any] {
@@ -35,9 +36,9 @@ final class SettingsWindowUITests: NakiUITestCase {
         XCTAssertTrue(settingsWindow.waitForExistence(timeout: 5))
         for id in ["general", "connection", "ai", "developer"] {
             let title = try XCTUnwrap(Self.tabTitles[id])
-            XCTAssertTrue(tab(title).exists, "分頁按鈕 \(title)")
+            XCTAssertTrue(tab(title).waitForExistence(timeout: 5), "分頁按鈕 \(title)")
             select(id)
-            XCTAssertEqual(settingsWindow.title, title)
+            XCTAssertTrue(eventually { self.settingsWindow.title == title }, "視窗標題應為 \(title)")
         }
     }
 
@@ -116,14 +117,14 @@ final class SettingsWindowUITests: NakiUITestCase {
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(settingsWindow.waitForExistence(timeout: 5))
         tab("接続").click()
-        XCTAssertEqual(settingsWindow.title, "接続")
+        XCTAssertTrue(eventually { self.settingsWindow.title == "接続" })
 
         tab("一般").click()
         settingsWindow.popUpButtons["app-language-picker"].click()
         app.menuItems["English"].click()
 
         XCTAssertTrue(tab("Connection").waitForExistence(timeout: 5))
-        XCTAssertEqual(settingsWindow.title, "General")
+        XCTAssertTrue(eventually { self.settingsWindow.title == "General" })
         XCTAssertTrue(page("general").staticTexts["Language"].exists)
     }
 
@@ -148,21 +149,39 @@ final class SettingsWindowUITests: NakiUITestCase {
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(settingsWindow.waitForExistence(timeout: 5))
 
-        func effectiveState(_ id: String) -> String {
+        func effectiveState(_ id: String, enabled: Bool) -> String {
             select(id)
-            let row = page(id).descendants(matching: .any)["cloud-effective-state"].firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 5), "\(id) 頁缺 cloud-effective-state")
-            return row.label
+            let rows = page(id).descendants(matching: .any).matching(identifier: "cloud-effective-state")
+            XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "\(id) 頁缺 cloud-effective-state")
+            // macOS can expose a SwiftUI Label as static text (AXValue)
+            // or as a group. Only inspect the identified row on this tab.
+            var values = Set<String>()
+            let ready = eventually {
+                values.removeAll()
+                for row in rows.allElementsBoundByIndex {
+                    let texts = row.descendants(matching: .staticText).allElementsBoundByIndex
+                    for item in [row] + texts {
+                        for text in [item.label, item.title, item.value as? String ?? ""] where text.hasPrefix("雲端推論") {
+                            values.insert(text)
+                        }
+                    }
+                }
+                guard values.count == 1, let state = values.first else { return false }
+                if !enabled { return state == "雲端推論已關閉" }
+                return state.hasPrefix("雲端推論尚未生效，仍在用本機模型。還缺：") && state.contains("API Key")
+            }
+            XCTAssertTrue(ready, "\(id) 的雲端狀態不符或不唯一：\(values)")
+            return values.first ?? ""
         }
 
-        let offAI = effectiveState("ai")
-        XCTAssertFalse(offAI.isEmpty)
-        XCTAssertEqual(effectiveState("developer"), offAI, "開關關閉")
+        let offAI = effectiveState("ai", enabled: false)
+        XCTAssertEqual(effectiveState("developer", enabled: false), offAI, "開關關閉")
 
         select("ai")
-        page("ai").descendants(matching: .any)["cloud-inference-toggle"].firstMatch.click()
-        let missingKeyAI = effectiveState("ai")
-        XCTAssertNotEqual(missingKeyAI, offAI, "開關打開後缺項應改變")
-        XCTAssertEqual(effectiveState("developer"), missingKeyAI, "缺 key")
+        let toggle = page("ai").descendants(matching: .any)["cloud-inference-toggle"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.click()
+        let missingKeyAI = effectiveState("ai", enabled: true)
+        XCTAssertEqual(effectiveState("developer", enabled: true), missingKeyAI, "缺 key")
     }
 }

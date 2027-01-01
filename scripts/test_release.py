@@ -38,6 +38,24 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 qa.verify_ui({"code": code}, bad, expected)
 
+    def test_ui_requires_a_fresh_journaled_suite_for_every_case(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            receipts = root/"receipts"
+            receipts.mkdir()
+            token = str(uuid4())
+            prefix = "naki.tests.ui."
+            base = prefix+token.upper()
+            x, y = [prefix+str(uuid4()).upper() for _ in range(2)]
+            (receipts/"test.isolation.json").write_text(json.dumps(dict(NAKI_TEST_RUN_ID=token)))
+            clean = receipts/"test.clean.json"
+            clean.write_text(json.dumps(dict(tracked=[base, x, y])))
+            qa.verify_ui_suites(root, 2)
+            for bad in ([x, y], [base], [base, x], [base, x, x], [base, x, y, y], [base, x, prefix+"other"]):
+                clean.write_text(json.dumps(dict(tracked=bad)))
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    qa.verify_ui_suites(root, 2)
+
     def test_reused_domain_or_missing_receipt_invalidates_a_successful_run(self):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
